@@ -299,16 +299,23 @@ public static class DiaIrtSelfCalibration
             var anchors = confident.Select(m => (m.ApexRt, m.LibraryIrt)).ToList();
             if (!RoundReplaces(anchors.Count, calibration.AnchorCount, options.MinimumAnchors))
                 break;
-            // The same confident targets give the run's MS1 offset (calibration searches without one, so the errors are raw)
+            // The same confident targets give the run's MS1 offset (calibration searches without one, so the errors are raw),
+            // and are read again at their apexes for the intensity table and the fragment mass error
             var fitted = Fit(anchors, options, windowSds);
             var (ms1Offset, ms1OffsetAnchors) = FitMs1Offset(confident, ms1, ms1Rts, parameters.Ms1TolerancePpm);
+            var windows = DiaLibrarySearchEngine.IsolationWindows(scans);
+            var read = confident.Select(m => (Match: m, Entry: library.GetEntry(m.PrecursorIndex))).Where(a => a.Entry is not null)
+                .Select(a => (a.Match, Entry: a.Entry!, Windows: WindowsHolding(windows, a.Match.PrecursorMz))).ToList();
             calibration = fitted with
             {
                 Rounds = round,
                 IrtComposition = FitIrtComposition(confident, fitted.Model, library),
                 Ms1Offset = ms1Offset,
                 Ms1OffsetAnchors = ms1OffsetAnchors,
-                FragmentIntensities = FitFragmentIntensities(confident, scans, library, parameters),
+                FragmentIntensities = DiaFragmentIntensityModel.Fit(read.Select(a => (IReadOnlyList<(Omics.SpectralMatch.MslSpectralLibrary.MslFragmentIon Ion, double Observed)>)
+                    DiaFragmentIntensityModel.ReadAnchor(a.Entry, a.Match.ApexRt, a.Windows, parameters.FragmentTolerancePpm, parameters.MostIntenseFragmentPeak))),
+                FragmentMassError = DiaFragmentMassError.Fit(read.SelectMany(a =>
+                    DiaFragmentMassError.ReadAnchor(a.Entry, a.Match.ApexRt, a.Windows, parameters.FragmentTolerancePpm, parameters.MostIntenseFragmentPeak))),
             };
         }
         return calibration;
@@ -339,13 +346,8 @@ public static class DiaIrtSelfCalibration
         DiaIrtCompositionModel.Fit(confident.Select(m => (Match: m, Entry: library.GetEntry(m.PrecursorIndex, includeFragments: false))).Where(a => a.Entry is not null)
             .Select(a => new DiaIrtCompositionModel.Anchor(a.Entry!.BaseSequence, model.ToIrt(a.Match.ApexRt).Value - a.Match.LibraryIrt.Value)).ToList());
 
-    private static DiaFragmentIntensityModel FitFragmentIntensities(IReadOnlyList<DiaPrecursorMatch> confident, MsDataScan[] scans, MslLibrary library, DiaLibrarySearchParameters parameters)
-    {
-        var windows = DiaLibrarySearchEngine.IsolationWindows(scans);
-        return DiaFragmentIntensityModel.Fit(confident.Select(m => (Match: m, Entry: library.GetEntry(m.PrecursorIndex))).Where(a => a.Entry is not null).Select(a =>
-            (IReadOnlyList<(Omics.SpectralMatch.MslSpectralLibrary.MslFragmentIon Ion, double Observed)>)DiaFragmentIntensityModel.ReadAnchor(a.Entry!, a.Match.ApexRt,
-                windows.Where(w => a.Match.PrecursorMz >= w.Minimum && a.Match.PrecursorMz < w.Maximum).Select(w => w.Scans).ToList(), parameters.FragmentTolerancePpm, parameters.MostIntenseFragmentPeak)));
-    }
+    private static List<MsDataScan[]> WindowsHolding((double Minimum, double Maximum, MsDataScan[] Scans)[] windows, double precursorMz) =>
+        windows.Where(w => precursorMz >= w.Minimum && precursorMz < w.Maximum).Select(w => w.Scans).ToList();
 
     /// <summary>The most confident main-search targets a <see cref="Refine"/> fit uses.</summary>
     public const int MaximumRefinementAnchors = 20_000;
