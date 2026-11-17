@@ -267,6 +267,11 @@ namespace EngineLayer.DiaLibrarySearch;
 /// benchmark maps each entrapment's accession to its owner target's, so it gets the support a false hit in a random,
 /// sometimes present, protein would.
 /// </param>
+/// <param name="FragmentMassOffsetPpm">
+/// The run's fragment m/z offset in ppm, observed less library (calibration measures it: <see cref="DiaFragmentMassError.MedianPpm"/>).
+/// Every MS2 lookup is centred on the library m/z shifted by it, so the tolerance, the tight and finest co-elution windows
+/// and the mass-error features all measure from where the run's fragments fall. 0 (default) shifts nothing.
+/// </param>
 public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20, double IrtHalfWindow = 20,
     int TopFragmentCount = 12, int ApexHalfWidthScans = 3, int PrecursorSampleStride = 1, int MaxApexCandidates = 30, double ClassifierTrainingQValue = 0.01,
     StatisticalModels.RescoreModel ClassifierModel = StatisticalModels.RescoreModel.NeuralNetworkEnsemble,
@@ -329,7 +334,8 @@ public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20
     int? CandidateApexSpacingScans = 2,
     bool PeptidoformEvidence = true,
     bool ProteinSupport = true,
-    Func<string, string>? ProteinKey = null)
+    Func<string, string>? ProteinKey = null,
+    double FragmentMassOffsetPpm = 0)
 {
     /// <summary>
     /// The MS1 tolerance a search uses: <see cref="Ms1ToleranceSpreadMultiple"/> times the calibrated offset's residual
