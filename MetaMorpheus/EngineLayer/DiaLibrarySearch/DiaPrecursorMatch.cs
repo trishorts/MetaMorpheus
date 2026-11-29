@@ -56,6 +56,9 @@ public sealed record DiaPrecursorMatch(
     /// fragments a quantity sums are chosen across runs.</summary>
     public float[]? FragmentCorrelations { get; init; }
 
+    /// <summary>BENCH BRANCH ONLY: <see cref="FragmentAreas"/> after DIA-NN's interference correction, for the Q1 screen.</summary>
+    public float[]? BenchCorrectedAreas { get; init; }
+
     /// <summary>
     /// The precursor's quantity in this run from its fragments (QuantProject's DEF-DIA-PREC): a value, below the floor, or
     /// nothing looked at, with its floor. The DIA task sets it once every run is in (its QuantifyAcrossRuns); null before.

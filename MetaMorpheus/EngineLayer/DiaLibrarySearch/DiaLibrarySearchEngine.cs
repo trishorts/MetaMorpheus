@@ -203,6 +203,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 quantified[toRead[k]] = matches[toRead[k]] with
                 {
                     FragmentAreas = again.FragmentAreas,
+                    BenchCorrectedAreas = again.BenchCorrectedAreas,
                     FragmentCorrelations = again.FragmentCorrelations,
                     Ms1Quantity = again.Ms1Quantity,
                 };
@@ -888,7 +889,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
             ];
 
             // What the quantity across runs is made from, read only for a reported apex (WithQuantities)
-            float[]? fragmentAreas = null, fragmentQuantityCorrelations = null;
+            float[]? fragmentAreas = null, fragmentQuantityCorrelations = null, benchCorrectedAreas = null;
             PrecursorQuantity? ms1Quantity = null;
             if (quantifyApexScan > 0)
             {
@@ -897,6 +898,8 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                     : traces.Select(trace => FragmentQuantity.Area(trace, peakStart, peakEnd)).ToArray();
                 fragmentAreas = quantityAreas.Select(a => (float)a).ToArray();
                 fragmentQuantityCorrelations = allCorrelations.Select(r => (float)r).ToArray();
+                // BENCH BRANCH ONLY: the interference-corrected areas too, so one search screens both
+                benchCorrectedAreas = FragmentQuantity.InterferenceCorrectedAreas(traces, peakStart, peakEnd).Select(a => (float)a).ToArray();
                 ms1Quantity = FragmentQuantity.Quantify(ms1Mono is null ? double.NaN : FragmentQuantity.Area(ms1Mono, peakStart, peakEnd), QuantityFloor);
             }
 
@@ -917,6 +920,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 ApexScanNumber = scans[reachable[apex]].OneBasedScanNumber,
                 FragmentAreas = fragmentAreas,
                 FragmentCorrelations = fragmentQuantityCorrelations,
+                BenchCorrectedAreas = benchCorrectedAreas,
                 Ms1Quantity = ms1Quantity,
             };
         }

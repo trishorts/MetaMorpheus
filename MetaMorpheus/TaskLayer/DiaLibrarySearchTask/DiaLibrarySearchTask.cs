@@ -303,12 +303,13 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         // computes its variants offline from one search (design/harness/quantbench, mode variants)
         using (var dump = new StreamWriter(Path.Combine(OutputFolder, "QuantityFragments.tsv")))
         {
-            dump.WriteLine("File Name\tFull Sequence\tPrecursor Charge\tFragment Areas\tFragment Correlations");
+            dump.WriteLine("File Name\tFull Sequence\tPrecursor Charge\tFragment Areas\tFragment Correlations\tCorrected Fragment Areas");
             foreach (var (fileName, matches) in passing)
                 foreach (var m in matches)
                     dump.WriteLine(string.Join('\t', fileName, m.FullSequence, m.Charge.ToString(CultureInfo.InvariantCulture),
                         m.FragmentAreas is null ? "" : string.Join(';', m.FragmentAreas.Select(a => a.ToString("R", CultureInfo.InvariantCulture))),
-                        m.FragmentCorrelations is null ? "" : string.Join(';', m.FragmentCorrelations.Select(r => r.ToString("R", CultureInfo.InvariantCulture)))));
+                        m.FragmentCorrelations is null ? "" : string.Join(';', m.FragmentCorrelations.Select(r => r.ToString("R", CultureInfo.InvariantCulture))),
+                        m.BenchCorrectedAreas is null ? "" : string.Join(';', m.BenchCorrectedAreas.Select(a => a.ToString("R", CultureInfo.InvariantCulture)))));
         }
         var rows = new List<DiaPrecursorFromTsv>();
         var reported = new HashSet<int>();
