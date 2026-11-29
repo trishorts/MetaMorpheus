@@ -299,6 +299,17 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         var quantified = QuantifyAcrossRuns(passing.Select(run => (IReadOnlyList<DiaPrecursorMatch>)run.Matches).ToList(), parameters);
         for (int i = 0; i < passing.Count; i++)
             passing[i] = (passing[i].FileName, quantified[i]);
+        // BENCH BRANCH ONLY (never in a PR): each passing target's fragment areas and correlations, so the Q1 HYE benchmark
+        // computes its variants offline from one search (design/harness/quantbench, mode variants)
+        using (var dump = new StreamWriter(Path.Combine(OutputFolder, "QuantityFragments.tsv")))
+        {
+            dump.WriteLine("File Name\tFull Sequence\tPrecursor Charge\tFragment Areas\tFragment Correlations");
+            foreach (var (fileName, matches) in passing)
+                foreach (var m in matches)
+                    dump.WriteLine(string.Join('\t', fileName, m.FullSequence, m.Charge.ToString(CultureInfo.InvariantCulture),
+                        m.FragmentAreas is null ? "" : string.Join(';', m.FragmentAreas.Select(a => a.ToString("R", CultureInfo.InvariantCulture))),
+                        m.FragmentCorrelations is null ? "" : string.Join(';', m.FragmentCorrelations.Select(r => r.ToString("R", CultureInfo.InvariantCulture)))));
+        }
         var rows = new List<DiaPrecursorFromTsv>();
         var reported = new HashSet<int>();
         var perRun = new List<string>();
