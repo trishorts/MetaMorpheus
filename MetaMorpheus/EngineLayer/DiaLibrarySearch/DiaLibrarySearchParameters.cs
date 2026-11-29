@@ -252,6 +252,22 @@ namespace EngineLayer.DiaLibrarySearch;
 /// The protein an accession counts toward for <see cref="ProteinSupport"/>; null takes the accession as it is. An entrapment
 /// benchmark maps each entrapment's accession to its owner target's, so it gets the support a false hit in a random,
 /// sometimes present, protein would.
+/// <param name="QuantifyPrecursors">
+/// Each target passing a run q-value of <see cref="DiaLibrarySearchEngine.QuantityQValue"/> is read again at its apex for what
+/// its quantity is made from: each scored fragment's area within the peak and its correlation with the elution profile, and
+/// its MS1 quantity. The task then quantifies it across runs. Calibration turns it off.
+/// </param>
+/// <param name="QuantityFragmentCount">
+/// How many fragments a precursor's quantity sums, chosen once over the runs it passed in by their mean correlation (mzLib's
+/// FragmentQuantity.SelectAcrossRuns), at least FragmentQuantity.MinimumFragments. Null sums every scored fragment, as
+/// MetaMorpheus 1.1.16 did.
+/// </param>
+/// <param name="QuantityCorrelationGate">
+/// In each run, a chosen fragment whose correlation with the elution profile is below this counts as not measured there.
+/// From 0 to 1; 0 keeps every one.
+/// </param>
+/// <param name="QuantityInterferenceCorrection">
+/// Fragment areas after DIA-NN's interference correction (FragmentQuantity.InterferenceCorrectedAreas), rather than plain.
 /// </param>
 public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20, double IrtHalfWindow = 20,
     int TopFragmentCount = 12, int ApexHalfWidthScans = 3, int PrecursorSampleStride = 1, int MaxApexCandidates = 30, double ClassifierTrainingQValue = 0.01,
@@ -312,7 +328,11 @@ public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20
     int? CandidateApexSpacingScans = 2,
     bool PeptidoformEvidence = true,
     bool ProteinSupport = true,
-    Func<string, string>? ProteinKey = null)
+    Func<string, string>? ProteinKey = null,
+    bool QuantifyPrecursors = true,
+    int? QuantityFragmentCount = null,
+    double QuantityCorrelationGate = 0,
+    bool QuantityInterferenceCorrection = false)
 {
     /// <summary>
     /// The MS1 tolerance a search uses: <see cref="Ms1ToleranceSpreadMultiple"/> times the calibrated offset's residual
