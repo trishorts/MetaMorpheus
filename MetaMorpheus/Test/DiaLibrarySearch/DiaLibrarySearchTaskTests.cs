@@ -1134,15 +1134,80 @@ public class DiaLibrarySearchTaskTests
     }
 
     /// <summary>
-    /// A library with no decoys gives the search nothing to estimate an FDR from. It is refused once, before any run is
-    /// calibrated (not run by run, as each calibration found it), saying what to give instead.
+    /// A library with no decoys (one made from DDA searches, say) gets them once, before any run is calibrated: one per
+    /// target, derived from the target's own entry by mzLib's MslLibraryAugmenter. The task says so before it starts,
+    /// writes the library with its decoys beside its tables as DiaLibraryWithDecoys.msl, searches the run against it, and
+    /// says in results.txt what it added.
     /// </summary>
     [Test]
-    public void ALibraryWithoutDecoysIsRefusedOnceSayingWhatToGiveInstead()
+    public void ALibraryWithoutDecoysGetsThemFromItsTargetsAndIsSearched()
     {
         string folder = Path.Combine(_directory, "nodecoys");
         Directory.CreateDirectory(folder);
-        var run = SyntheticDiaRun.Build(50, _ => true, withDecoys: false);
+        var run = SyntheticDiaRun.Build(100, e => SyntheticDiaRun.Bucket(e, 4) != 0, withDecoys: false, withMs1: true);
+        string mzml = WriteRunMzml(folder, run);
+        string library = run.WriteLibrary(folder);
+        string output = Path.Combine(folder, "output", "Task1");
+        Directory.CreateDirectory(output);
+
+        var warnings = WarningsOf(() => new DiaLibrarySearchTask().RunTask(output, [new DbForTask(library, false)], [mzml], "Task1"));
+
+        Assert.That(warnings, Has.Some.Contains($"{Path.GetFileName(library)} holds no decoys, so the search adds them"),
+            "the user is told, before the search starts, that decoys are being made and where the library will be");
+        Assert.That(warnings, Has.None.Contains("is skipped"));
+        using var written = MslLibrary.Load(Path.Combine(output, DiaLibrarySearchTask.LibraryWithDecoysFileName));
+        var entries = written.GetAllEntries().ToList();
+        Assert.That(entries.Where(e => !e.IsDecoy).Select(e => e.FullSequence), Is.EquivalentTo(run.Library.Select(e => e.FullSequence)),
+            "every target is kept");
+        Assert.That(written.DecoyCount, Is.EqualTo(run.Library.Count), "one decoy per target");
+
+        string results = File.ReadAllText(Path.Combine(output, "results.txt"));
+        Assert.That(results, Does.Contain($"Library: {Path.GetFileName(library)}, as given: {run.Library.Count} target precursors and no decoys; " +
+            $"{run.Library.Count} decoys added, each from its target's own spectrum (0 targets with no possible decoy, 0 fragment ions without a decoy counterpart), " +
+            $"searched as {DiaLibrarySearchTask.LibraryWithDecoysFileName}. Only its spectra are searched."));
+        int found = int.Parse(Regex.Match(results, @"All target precursors with q-value <= 0\.01: (\d+)").Groups[1].Value);
+        int planted = run.PlantedSequences.Count;
+        Assert.That(found, Is.InRange(planted * 7 / 10, planted * 11 / 10), "most planted targets are found, few others");
+    }
+
+    /// <summary>
+    /// A permuted decoy holds the protease's cleavage sites in place, which trypsin|P's "not before P" does not allow. A
+    /// library with no decoys is then refused before any run is calibrated, naming the library and the protease, and no
+    /// partial library is left behind.
+    /// </summary>
+    [Test]
+    public void ALibraryWithoutDecoysIsRefusedWhenTheProteaseCannotHoldItsSites()
+    {
+        string folder = Path.Combine(_directory, "nodecoys_trypsinP");
+        Directory.CreateDirectory(folder);
+        var run = SyntheticDiaRun.Build(20, _ => true, withDecoys: false);
+        string mzml = WriteRunMzml(folder, run);
+        string library = run.WriteLibrary(folder);
+        string output = Path.Combine(folder, "output", "Task1");
+        Directory.CreateDirectory(output);
+        var task = new DiaLibrarySearchTask { CommonParameters = new CommonParameters(digestionParams: new DigestionParams("trypsin|P")) };
+        MetaMorpheusException? e = null;
+
+        var warnings = WarningsOf(() => e = Assert.Throws<MetaMorpheusException>(() => task.RunTask(output, [new DbForTask(library, false)], [mzml], "Task1")));
+
+        Assert.That(e!.Message, Does.Contain($"Decoys cannot be added to {Path.GetFileName(library)} with trypsin|P"));
+        Assert.That(warnings, Has.None.Contains("is skipped"), "refused once, not run by run");
+        Assert.That(File.Exists(Path.Combine(output, DiaLibrarySearchTask.LibraryWithDecoysFileName)), Is.False);
+    }
+
+    /// <summary>
+    /// A target whose every rearrangement is itself (a run of one residue) has no possible decoy. A library of nothing
+    /// else would still give the search no decoys, so it is refused once, before any run is calibrated, saying why.
+    /// </summary>
+    [Test]
+    public void ALibraryWhoseTargetsHaveNoPossibleDecoyIsRefused()
+    {
+        string folder = Path.Combine(_directory, "nodecoys_none_possible");
+        Directory.CreateDirectory(folder);
+        const string residues = "ACDEFGHMNPQSTVWY";
+        var run = SyntheticDiaRun.Build(residues.Length, _ => true, withDecoys: false);
+        for (int i = 0; i < run.Library.Count; i++)
+            run.Library[i].FullSequence = run.Library[i].BaseSequence = new string(residues[i], 12) + "K";
         string mzml = WriteRunMzml(folder, run);
         string library = run.WriteLibrary(folder);
         string output = Path.Combine(folder, "output", "Task1");
@@ -1151,7 +1216,7 @@ public class DiaLibrarySearchTaskTests
 
         var warnings = WarningsOf(() => e = Assert.Throws<MetaMorpheusException>(() => new DiaLibrarySearchTask().RunTask(output, [new DbForTask(library, false)], [mzml], "Task1")));
 
-        Assert.That(e!.Message, Does.Contain($"{Path.GetFileName(library)} holds no decoys").And.Contain("protein database"));
+        Assert.That(e!.Message, Does.Contain($"{Path.GetFileName(library)} holds no decoys, and none of its {residues.Length} targets has a possible decoy"));
         Assert.That(warnings, Has.None.Contains("is skipped"), "refused once, not run by run");
     }
 }
