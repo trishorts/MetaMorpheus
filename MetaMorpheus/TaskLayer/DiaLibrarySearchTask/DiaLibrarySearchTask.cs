@@ -38,9 +38,10 @@ namespace TaskLayer;
 /// through Koina, <see cref="PredictLibraryEntries"/>), and says so before it starts.</item>
 /// <item>Given a library, it searches that library's spectra only: a protein database beside it adds none, and results.txt
 /// says so.</item>
-/// <item>It takes one library; two or more are refused. A library with no decoys (one made from DDA searches, say) gets
-/// them first, each derived from its target's own entry (<see cref="AddLibraryDecoys"/>), and the task says so before it
-/// starts.</item>
+/// <item>It takes .msl libraries only. Several are merged into one first (<see cref="MergeLibraries"/>): a target library
+/// and a decoy library, say, or the sample's and a contaminant library, whose targets are labelled C.</item>
+/// <item>A library with no decoys (one made from DDA searches, say) gets them first, each derived from its target's own
+/// entry (<see cref="AddLibraryDecoys"/>), and the task says so before it starts.</item>
 /// </list>
 /// </summary>
 public class DiaLibrarySearchTask : MetaMorpheusTask
@@ -200,8 +201,11 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         bool predict = libraries.Count == 0 && proteinDatabases.Count > 0;
         if (libraries.Count == 0 && !predict)
             throw new MetaMorpheusException("A DIA library search needs one .msl library, or a protein database (FASTA or XML) to predict one from; neither was given.");
-        if (!predict && (libraries.Count != 1 || !string.Equals(Path.GetExtension(libraries[0].FilePath), ".msl", StringComparison.OrdinalIgnoreCase)))
-            throw new MetaMorpheusException($"A DIA library search needs exactly one .msl library; {libraries.Count} spectral libraries were given.");
+        if (libraries.FirstOrDefault(db => !string.Equals(Path.GetExtension(db.FilePath), ".msl", StringComparison.OrdinalIgnoreCase)) is { } notMsl)
+            throw new MetaMorpheusException($"A DIA library search reads .msl libraries only; {Path.GetFileName(notMsl.FilePath)} is not one.");
+        if (libraries.Count > 0 && libraries.All(db => db.IsContaminant))
+            throw new MetaMorpheusException("Every .msl library given is a contaminant library, so nothing of the sample's would be searched. Give the sample's " +
+                ".msl library too, or no library and a protein database (FASTA or XML) to predict one from.");
 
         var parameters = Parameters.ToEngineParameters();
         // One threshold for every step, the search's identification filter threshold (MetaMorpheus #2982). Every filter
@@ -224,9 +228,18 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             contaminantAccessions = proteins.Where(p => p.IsContaminant).Select(p => p.Accession).ToHashSet();
         }
 
-        string? librarySummary = null;
-        string libraryPath = predict ? PredictLibrary(OutputFolder, taskId, proteins!, fixedModifications, variableModifications, out librarySummary)
-            : libraries[0].FilePath;
+        string? librarySummary = null, mergeSummary = null;
+        string libraryPath;
+        if (predict)
+            libraryPath = PredictLibrary(OutputFolder, taskId, proteins!, fixedModifications, variableModifications, out librarySummary);
+        else if (libraries.Count == 1)
+            libraryPath = libraries[0].FilePath;
+        else
+        {
+            // Merged before the decoy check, so a target library and a decoy library given apart are not decoy-free
+            contaminantAccessions ??= [];
+            libraryPath = MergeLibraries(OutputFolder, taskId, libraries, contaminantAccessions, out mergeSummary);
+        }
         Status("Loading library...", taskId);
         string givenName = Path.GetFileName(libraryPath);
         var opened = OpenLibrary(libraryPath);
@@ -349,6 +362,8 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             MyTaskResults.AddTaskSummaryText(line);
         foreach (var (fileName, reason) in skipped)
             MyTaskResults.AddTaskSummaryText($"{fileName}: skipped. {reason}");
+        if (mergeSummary is not null)
+            MyTaskResults.AddTaskSummaryText(mergeSummary);
         MyTaskResults.AddTaskSummaryText(librarySummary);
         return MyTaskResults;
     }
@@ -391,6 +406,41 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             $"{result.TargetPrecursors} target and {result.DecoyPrecursors} {Parameters.LibraryDecoys.ToString().ToLowerInvariant()} decoy precursors; " +
             $"{intensity.ModelName} and {irt.ModelName} at {HTTP.ModelsURL}, NCE {Parameters.LibraryNce}, charges {string.Join(", ", Parameters.LibraryPrecursorCharges)}; " +
             $"{result.NotPredicted} precursors not predicted, {result.NoFragments} with no fragments, {result.DecoysDroppedAsTargetSequences} decoys dropped as target sequences";
+        return path;
+    }
+
+    /// <summary>
+    /// Merges several .msl libraries into one with mzLib's <see cref="MslMerger"/>, written to the output folder as
+    /// <see cref="MergedLibraryFileName"/>, and returns its path. A precursor in two of them keeps the first copy, so it is
+    /// neither scored nor counted twice; the libraries holding targets go before those holding only decoys, and the
+    /// sample's before contaminant ones, so a target beats a decoy of the same name and the sample's spectrum beats a
+    /// contaminant copy. The accessions of the contaminant libraries' targets are added to <paramref name="contaminantAccessions"/>,
+    /// so they are labelled C with no contaminant database. <paramref name="summary"/> is its results.txt line.
+    /// </summary>
+    private string MergeLibraries(string outputFolder, string taskId, List<DbForTask> libraries, HashSet<string> contaminantAccessions, out string summary)
+    {
+        var counted = new List<(DbForTask Db, int Targets, int Decoys)>();
+        foreach (var db in libraries)
+        {
+            using var library = MslLibrary.LoadIndexOnly(db.FilePath);
+            counted.Add((db, library.PrecursorCount - library.DecoyCount, library.DecoyCount));
+            if (db.IsContaminant)
+                for (int i = 0; i < library.PrecursorCount; i++)
+                    if (library.GetEntry(i, includeFragments: false) is { IsDecoy: false } entry)
+                        contaminantAccessions.UnionWith((entry.ProteinAccession ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries));
+        }
+        var ordered = counted.OrderBy(l => l.Db.IsContaminant).ThenBy(l => l.Targets == 0).ToList();
+        var contaminant = ordered.Where(l => l.Db.IsContaminant).ToList();
+        if (contaminant.FirstOrDefault(l => l.Targets > 0).Db is { } withTargets && contaminant.All(l => l.Decoys == 0))
+            Warn($"{Path.GetFileName(withTargets.FilePath)} holds contaminant targets, and no contaminant library holds decoys, so the contaminants compete " +
+                "against the sample's decoys alone. Give the contaminants' decoys too.");
+        Status($"Merging {libraries.Count} libraries...", taskId);
+        string path = Path.Combine(outputFolder, MergedLibraryFileName);
+        var merged = MslMerger.Merge(ordered.Select(l => l.Db.FilePath).ToList(), path);
+        FinishedWritingFile(path, new List<string> { taskId });
+        summary = $"Libraries merged as {MergedLibraryFileName}: " + string.Join(", ", ordered.Select(l => $"{Path.GetFileName(l.Db.FilePath)} " +
+            $"({(l.Db.IsContaminant ? "contaminant: " : "")}{l.Targets} target and {l.Decoys} decoy precursors)")) +
+            $"; {merged.OutputEntryCount} precursors, {merged.DuplicatesSkipped} duplicates dropped.";
         return path;
     }
 
