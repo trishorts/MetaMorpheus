@@ -38,7 +38,9 @@ namespace TaskLayer;
 /// through Koina, <see cref="PredictLibraryEntries"/>), and says so before it starts.</item>
 /// <item>Given a library, it searches that library's spectra only: a protein database beside it adds none, and results.txt
 /// says so.</item>
-/// <item>It takes one library; two or more are refused, as is a library with no decoys.</item>
+/// <item>It takes one library; two or more are refused. A library with no decoys (one made from DDA searches, say) gets
+/// them first, each derived from its target's own entry (<see cref="AddLibraryDecoys"/>), and the task says so before it
+/// starts.</item>
 /// </list>
 /// </summary>
 public class DiaLibrarySearchTask : MetaMorpheusTask
@@ -226,13 +228,22 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         string libraryPath = predict ? PredictLibrary(OutputFolder, taskId, proteins!, fixedModifications, variableModifications, out librarySummary)
             : libraries[0].FilePath;
         Status("Loading library...", taskId);
-        using var library = OpenLibrary(libraryPath);
-        // Refused once here, rather than by every run's calibration in turn
-        if (library.DecoyCount == 0)
-            throw new MetaMorpheusException($"{Path.GetFileName(libraryPath)} holds no decoys, so the search cannot estimate its FDR. Give a library that includes " +
-                "decoy precursors, or give no library and a protein database (FASTA or XML) to predict one from, complete with targets and decoys.");
+        string givenName = Path.GetFileName(libraryPath);
+        var opened = OpenLibrary(libraryPath);
+        string asGiven = $"{opened.PrecursorCount - opened.DecoyCount} target and {opened.DecoyCount} decoy precursors";
+        // A library with no decoys gets them once, here, rather than being refused by every run's calibration in turn
+        if (opened.DecoyCount == 0)
+        {
+            opened.Dispose();
+            libraryPath = AddLibraryDecoys(OutputFolder, taskId, libraryPath, out var added);
+            asGiven = $"{added.TargetsRead} target precursors and no decoys; {added.DecoysMade} decoys added, each from its target's own spectrum " +
+                $"({added.TargetsWithoutDecoy} targets with no possible decoy, {added.FragmentsLeftOut} fragment ions without a decoy counterpart), " +
+                $"searched as {LibraryWithDecoysFileName}";
+            opened = OpenLibrary(libraryPath);
+        }
+        using var library = opened;
         // A given library is searched as it is: say so, since a protein database beside it could be taken to add to it
-        librarySummary ??= $"Library: {Path.GetFileName(libraryPath)}, as given: {library.PrecursorCount - library.DecoyCount} target and {library.DecoyCount} decoy precursors. " +
+        librarySummary ??= $"Library: {givenName}, as given: {asGiven}. " +
             "Only its spectra are searched" + (proteinDatabases.Count > 0 ? "; the protein databases add none." : ".");
 
         // Each run's targets passing its own q-value, kept until every run is in and the global q-values are known
@@ -377,6 +388,46 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             $"{result.TargetPrecursors} target and {result.DecoyPrecursors} {Parameters.LibraryDecoys.ToString().ToLowerInvariant()} decoy precursors; " +
             $"{intensity.ModelName} and {irt.ModelName} at {HTTP.ModelsURL}, NCE {Parameters.LibraryNce}, charges {string.Join(", ", Parameters.LibraryPrecursorCharges)}; " +
             $"{result.NotPredicted} precursors not predicted, {result.NoFragments} with no fragments, {result.DecoysDroppedAsTargetSequences} decoys dropped as target sequences";
+        return path;
+    }
+
+    /// <summary>
+    /// Gives a library with no decoys one per target, each derived from the target's own entry by mzLib's
+    /// <see cref="MslLibraryAugmenter"/>: its sequence permuted with the search protease's cleavage sites in place, its
+    /// modifications moving with their residues, its fragments (each at the decoy's m/z), charge and iRT kept. No spectrum is
+    /// predicted. Writes the library with its decoys to the output folder as <see cref="LibraryWithDecoysFileName"/>, so it
+    /// can be searched again, and returns its path.
+    /// </summary>
+    /// <exception cref="MetaMorpheusException">
+    /// The protease's cleavage sites cannot be held in place (trypsin|P, say), or no target has a possible decoy. Nothing is
+    /// left in the output folder.
+    /// </exception>
+    private string AddLibraryDecoys(string outputFolder, string taskId, string libraryPath, out MslDecoyAugmentationResult result)
+    {
+        string name = Path.GetFileName(libraryPath);
+        var digestion = CommonParameters.DigestionParams.DigestionAgent;
+        Warn($"{name} holds no decoys, so the search adds them: one per target, derived from the target's own spectrum (its sequence permuted with " +
+            $"{digestion.Name}'s cleavage sites in place, its modifications moving with their residues, its fragments and iRT kept). The library with " +
+            $"its decoys is written to the output folder as {LibraryWithDecoysFileName}, which later searches can be given as their library.");
+        Status($"Adding decoys to {name}...", taskId);
+        string path = Path.Combine(outputFolder, LibraryWithDecoysFileName);
+        try
+        {
+            result = MslLibraryAugmenter.AddDecoys(libraryPath, path, digestion.DigestionMotifs, GlobalVariables.AllModsKnownDictionary);
+        }
+        catch (MzLibException e)
+        {
+            File.Delete(path);
+            throw new MetaMorpheusException($"Decoys cannot be added to {name} with {digestion.Name}: {e.Message} Give a library that includes decoy " +
+                "precursors, or search with a protease whose cleavage sites a permuted decoy can keep in place.");
+        }
+        if (result.DecoysMade == 0)
+        {
+            File.Delete(path);
+            throw new MetaMorpheusException($"{name} holds no decoys, and none of its {result.TargetsRead} targets has a possible decoy (every rearrangement " +
+                "of its residues is a library sequence), so the search cannot estimate its FDR. Give a library that includes decoy precursors.");
+        }
+        FinishedWritingFile(path, new List<string> { taskId });
         return path;
     }
 

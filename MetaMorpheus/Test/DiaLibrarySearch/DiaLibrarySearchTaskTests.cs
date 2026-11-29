@@ -1144,7 +1144,9 @@ public class DiaLibrarySearchTaskTests
     {
         string folder = Path.Combine(_directory, "nodecoys");
         Directory.CreateDirectory(folder);
-        var run = SyntheticDiaRun.Build(100, e => SyntheticDiaRun.Bucket(e, 4) != 0, withDecoys: false, withMs1: true);
+        // Every target elutes, as in WithALibraryNothingIsPredicted: the synthetic run gives no decoy any signal, so its
+        // targets' q-values are (0+1)/T, at 1% only with 100 of them scored
+        var run = SyntheticDiaRun.Build(100, _ => true, withDecoys: false, withMs1: true);
         string mzml = WriteRunMzml(folder, run);
         string library = run.WriteLibrary(folder);
         string output = Path.Combine(folder, "output", "Task1");
