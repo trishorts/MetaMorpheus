@@ -15,7 +15,8 @@ using Readers.SpectralLibrary;
 namespace TaskLayer
 {
     /// <summary>
-    /// Updates an <c>.msl</c> spectral library as <c>.msl</c>, with its retention times on the iRT scale.
+    /// Updates an <c>.msl</c> spectral library as <c>.msl</c>, with its retention times on the iRT scale, and writes a
+    /// new library as <c>.msl</c> the same way when <see cref="SearchParameters.WriteSpectralLibraryAsMsl"/> asks.
     ///
     /// The <c>.msp</c> update stores each spectrum's scan time in minutes, which means nothing outside the
     /// run it came from. Here every step is mzLib's (1.0.600):
@@ -65,14 +66,31 @@ namespace TaskLayer
         /// search's confident target PSMs) and writes it to the output folder. Returns its path, or null when
         /// Stop was pressed.
         /// </summary>
-        internal string UpdateMslLibrary(string libraryPath, IReadOnlyList<SpectralMatch> psms)
+        internal string UpdateMslLibrary(string libraryPath, IReadOnlyList<SpectralMatch> psms) =>
+            WriteMslLibrary(libraryPath, psms);
+
+        /// <summary>
+        /// Writes this search's spectral library as a new <c>.msl</c> (<see cref="SearchParameters.WriteSpectralLibraryAsMsl"/>),
+        /// by the same steps as the update, from no library: each precursor's best spectrum, then each raw file's times
+        /// calibrated onto the iRT scale, then predicted times for precursors with none. Returns its path, or null when
+        /// Stop was pressed.
+        /// </summary>
+        internal string WriteNewMslLibrary(IReadOnlyList<SpectralMatch> psms) => WriteMslLibrary(null, psms);
+
+        /// <summary>
+        /// Writes the <c>.msl</c> library: <paramref name="libraryPath"/> updated from <paramref name="psms"/> (the search's
+        /// confident target PSMs), or, when it is null, a new library of them alone.
+        /// </summary>
+        private string WriteMslLibrary(string libraryPath, IReadOnlyList<SpectralMatch> psms)
         {
-            Status("Updating the .msl spectral library...", Parameters.SearchTaskId);
+            bool update = libraryPath is not null;
+            Status(update ? "Updating the .msl spectral library..." : "Writing the .msl spectral library...", Parameters.SearchTaskId);
             var report = new MslUpdateReport();
             string stamp = DateTime.Now.ToString("yyyy-MM-dd-HH-mm-ss", CultureInfo.InvariantCulture);
-            string outputPath = Path.Combine(Parameters.OutputFolder, $"updateSpectralLibrary_{stamp}.msl");
-            string spectraPath = Path.Combine(Parameters.OutputFolder, $"updateSpectralLibrary_{stamp}_spectra.msl.partial");
-            string timesPath = Path.Combine(Parameters.OutputFolder, $"updateSpectralLibrary_{stamp}_times.msl.partial");
+            string name = (update ? "updateSpectralLibrary_" : "SpectralLibrary_") + stamp;
+            string outputPath = Path.Combine(Parameters.OutputFolder, $"{name}.msl");
+            string spectraPath = Path.Combine(Parameters.OutputFolder, $"{name}_spectra.msl.partial");
+            string timesPath = Path.Combine(Parameters.OutputFolder, $"{name}_times.msl.partial");
             try
             {
                 // 1. Spectra. The best match per precursor, as the .msp update chooses it, without its time.
@@ -87,11 +105,17 @@ namespace TaskLayer
                     return spectrum;
                 }).ToList();
 
-                Dictionary<(string, int), MslLibraryEntry> before;
-                using (var library = MslLibrary.Load(libraryPath))
+                Dictionary<(string, int), MslLibraryEntry> before = new();
+                if (update)
                 {
+                    using var library = MslLibrary.Load(libraryPath);
                     before = EntriesFor(library.GetAllEntries(includeDecoys: false), best.Keys);
                     report.Spectra = library.UpdateAndSave(spectra, spectraPath);
+                }
+                else
+                {
+                    MslWriter.WriteFromLibrarySpectra(spectraPath, spectra);
+                    report.Written = spectra.Count;
                 }
                 string current = spectraPath;
 
@@ -330,14 +354,20 @@ namespace TaskLayer
             public MslPredictedIrtResult Predicted;
             public string PredictionsNotGiven;
             public string LongPeptidePredictorNotUsed;
+            /// <summary>The spectra a new library was written with; <see cref="Spectra"/> is null then.</summary>
+            public int Written;
             public int Requested, WithoutPrediction, DissociationTypesSet;
             public bool PredictorFailed, LongPeptidePredictorUsed;
 
             public string Describe(string outputPath)
             {
                 var text = new StringBuilder();
-                text.Append($"Spectral library updated as .msl: {Path.GetFileName(outputPath)}. Spectra: {Spectra.AddedCount} added, " +
-                    $"{Spectra.ReplacedCount} replaced, {Spectra.RetainedCount} kept; {DissociationTypesSet} given their file's dissociation type.");
+                if (Spectra is null)
+                    text.Append($"Spectral library written as .msl: {Path.GetFileName(outputPath)}. Spectra: {Written}; " +
+                        $"{DissociationTypesSet} given their file's dissociation type.");
+                else
+                    text.Append($"Spectral library updated as .msl: {Path.GetFileName(outputPath)}. Spectra: {Spectra.AddedCount} added, " +
+                        $"{Spectra.ReplacedCount} replaced, {Spectra.RetainedCount} kept; {DissociationTypesSet} given their file's dissociation type.");
 
                 if (Times is not null)
                 {

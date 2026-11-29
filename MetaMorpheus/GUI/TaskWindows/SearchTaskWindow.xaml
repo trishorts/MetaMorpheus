@@ -708,6 +708,10 @@
                                     </CheckBox.ToolTip>
                                 </CheckBox>
                                 <CheckBox x:Name="WriteSpectralLibraryCheckBox" Content="Write spectral library" />
+                                <CheckBox x:Name="WriteSpectralLibraryAsMslCheckBox" Content="Write spectral library as .msl, with iRT retention times" IsEnabled="{Binding IsChecked, ElementName=WriteSpectralLibraryCheckBox}"
+                                          Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}"
+                                          ToolTip="Writes the spectral library as .msl rather than .msp, with each retention time calibrated onto the iRT scale against Prosit 2025 predictions from Koina (network required; without it, the spectra are still written, without times, and results.txt says so)."
+                                          ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500" />
                                 <CheckBox x:Name="UpdateSpectralLibraryCheckBox" Content="Update spectral library" Visibility="{Binding  Converter={StaticResource CollapseOnRnaModeConverter}}"
                                           ToolTip="Updates the spectral library given with this search's spectra, written to the output folder. An .msl library is written as .msl, with its retention times calibrated onto the iRT scale against Prosit 2025 predictions from Koina (network required; without it, the spectra are still updated and results.txt says so)."
                                           ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500" />
