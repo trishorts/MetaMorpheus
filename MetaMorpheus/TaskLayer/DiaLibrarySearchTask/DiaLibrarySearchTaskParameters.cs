@@ -22,11 +22,26 @@ public class DiaLibrarySearchTaskParameters
     /// <summary>Seed for the classifier, so a search can be repeated exactly.</summary>
     public int ClassifierSeed { get; set; } = new DiaLibrarySearchParameters().ClassifierSeed;
 
+    /// <summary>
+    /// BENCH BRANCH ONLY (the Q1 HYE benchmark's variants; never in a PR): how many fragments a quantity sums, chosen across
+    /// runs (<see cref="DiaLibrarySearchParameters.QuantityFragmentCount"/>); 0 sums every scored fragment.
+    /// </summary>
+    public int QuantityFragmentCount { get; set; }
+
+    /// <summary>BENCH BRANCH ONLY: <see cref="DiaLibrarySearchParameters.QuantityCorrelationGate"/>.</summary>
+    public double QuantityCorrelationGate { get; set; }
+
+    /// <summary>BENCH BRANCH ONLY: <see cref="DiaLibrarySearchParameters.QuantityInterferenceCorrection"/>.</summary>
+    public bool QuantityInterferenceCorrection { get; set; }
+
     /// <summary>The engine's parameters for these settings, before a run's calibration is applied.</summary>
     public DiaLibrarySearchParameters ToEngineParameters() => new()
     {
         FragmentTolerancePpm = FragmentTolerancePpm,
         Ms1TolerancePpm = Ms1TolerancePpm,
         ClassifierSeed = ClassifierSeed,
+        QuantityFragmentCount = QuantityFragmentCount > 0 ? QuantityFragmentCount : null,
+        QuantityCorrelationGate = QuantityCorrelationGate,
+        QuantityInterferenceCorrection = QuantityInterferenceCorrection,
     };
 }
