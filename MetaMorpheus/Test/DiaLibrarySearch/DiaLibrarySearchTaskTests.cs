@@ -1221,6 +1221,145 @@ public class DiaLibrarySearchTaskTests
         Assert.That(e!.Message, Does.Contain($"{Path.GetFileName(library)} holds no decoys, and none of its {residues.Length} targets has a possible decoy"));
         Assert.That(warnings, Has.None.Contains("is skipped"), "refused once, not run by run");
     }
+
+    /// <summary>The entries as a validated .msl in the folder, under this name; returns its path.</summary>
+    private static string SaveLibrary(string folder, string name, IEnumerable<MslLibraryEntry> entries)
+    {
+        var list = entries.ToList();
+        Assert.That(MslWriter.ValidateEntries(list), Is.Empty);
+        string path = Path.Combine(folder, name);
+        MslLibrary.Save(path, list);
+        return path;
+    }
+
+    /// <summary>
+    /// Several .msl libraries are merged into one, DiaMergedLibrary.msl beside the tables, and searched as one: here a
+    /// target library and its decoys, given apart and decoys first. Libraries holding targets go first in the merge, the
+    /// merged library has its decoys, so none are made again, and results.txt says what was merged.
+    /// </summary>
+    [Test]
+    public void ATargetLibraryAndADecoyLibraryAreMergedAndSearched()
+    {
+        string folder = Path.Combine(_directory, "two_libraries");
+        Directory.CreateDirectory(folder);
+        var run = SyntheticDiaRun.Build(100, e => !e.IsDecoy, withMs1: true);
+        string mzml = WriteRunMzml(folder, run);
+        string targets = SaveLibrary(folder, "targets.msl", run.Library.Where(e => !e.IsDecoy));
+        string decoys = SaveLibrary(folder, "decoys.msl", run.Library.Where(e => e.IsDecoy));
+        string output = Path.Combine(folder, "output", "Task1");
+        Directory.CreateDirectory(output);
+
+        var warnings = WarningsOf(() => new DiaLibrarySearchTask().RunTask(output, [new DbForTask(decoys, false), new DbForTask(targets, false)], [mzml], "Task1"));
+
+        Assert.That(warnings, Has.None.Contains("is skipped"));
+        using (var merged = MslLibrary.Load(Path.Combine(output, DiaLibrarySearchTask.MergedLibraryFileName)))
+        {
+            Assert.That(merged.PrecursorCount, Is.EqualTo(run.Library.Count));
+            Assert.That(merged.DecoyCount, Is.EqualTo(run.Library.Count(e => e.IsDecoy)));
+        }
+        Assert.That(File.Exists(Path.Combine(output, DiaLibrarySearchTask.LibraryWithDecoysFileName)), Is.False, "the merged library has its decoys");
+        string results = File.ReadAllText(Path.Combine(output, "results.txt"));
+        Assert.That(results, Does.Contain($"Libraries merged as {DiaLibrarySearchTask.MergedLibraryFileName}: targets.msl (100 target and 0 decoy precursors), " +
+            "decoys.msl (0 target and 100 decoy precursors); 200 precursors, 0 duplicates dropped."));
+        int found = int.Parse(Regex.Match(results, @"All target precursors with q-value <= 0\.01: (\d+)").Groups[1].Value);
+        Assert.That(found, Is.InRange(70, 110), "most planted targets are found, few others");
+    }
+
+    /// <summary>
+    /// A precursor in two libraries is searched once: the merge keeps the first copy, so it is neither scored nor counted
+    /// twice, and results.txt counts the copies dropped.
+    /// </summary>
+    [Test]
+    public void APrecursorInTwoLibrariesIsSearchedOnce()
+    {
+        string folder = Path.Combine(_directory, "same_library_twice");
+        Directory.CreateDirectory(folder);
+        var run = SyntheticDiaRun.Build(100, e => !e.IsDecoy, withMs1: true);
+        string mzml = WriteRunMzml(folder, run);
+        string first = SaveLibrary(folder, "first.msl", run.Library);
+        string second = SaveLibrary(folder, "second.msl", run.Library);
+        string output = Path.Combine(folder, "output", "Task1");
+        Directory.CreateDirectory(output);
+
+        new DiaLibrarySearchTask().RunTask(output, [new DbForTask(first, false), new DbForTask(second, false)], [mzml], "Task1");
+
+        using (var merged = MslLibrary.Load(Path.Combine(output, DiaLibrarySearchTask.MergedLibraryFileName)))
+            Assert.That(merged.PrecursorCount, Is.EqualTo(run.Library.Count));
+        string results = File.ReadAllText(Path.Combine(output, "results.txt"));
+        Assert.That(results, Does.Contain($"{run.Library.Count} precursors, {run.Library.Count} duplicates dropped."));
+        var table = new DiaPrecursorFile(Path.Combine(output, "AllDiaPrecursors.tsv"));
+        Assert.That(table.Results.Select(r => (r.FullSequence, r.PrecursorCharge)), Is.Unique, "no precursor is reported twice");
+    }
+
+    /// <summary>
+    /// A library flagged contaminant labels its targets C in the tables, with no contaminant FASTA: its target accessions
+    /// count as contaminants. A contaminant library with targets and no contaminant decoys competes against the sample's
+    /// decoys alone, which the task warns about.
+    /// </summary>
+    [Test]
+    public void AContaminantLibraryLabelsItsPrecursorsC()
+    {
+        string folder = Path.Combine(_directory, "contaminant_library");
+        Directory.CreateDirectory(folder);
+        var run = SyntheticDiaRun.Build(100, e => !e.IsDecoy, withMs1: true);
+        // Each target is followed by its decoy; pair k is P<k> and DECOY_P<k>, and every fourth pair is a contaminant
+        for (int i = 0; i < run.Library.Count; i++)
+            run.Library[i].ProteinAccession = (run.Library[i].IsDecoy ? "DECOY_P" : "P") + (i / 2);
+        bool IsContaminantPair(int i) => i / 2 % 4 == 0;
+        string mzml = WriteRunMzml(folder, run);
+        string sample = SaveLibrary(folder, "sample.msl", run.Library.Where((_, i) => !IsContaminantPair(i)));
+        string contaminants = SaveLibrary(folder, "contaminants.msl", run.Library.Where((e, i) => IsContaminantPair(i) && !e.IsDecoy));
+        var contaminantAccessions = run.Library.Where((e, i) => IsContaminantPair(i) && !e.IsDecoy).Select(e => e.ProteinAccession).ToHashSet();
+        string output = Path.Combine(folder, "output", "Task1");
+        Directory.CreateDirectory(output);
+
+        var warnings = WarningsOf(() => new DiaLibrarySearchTask().RunTask(output, [new DbForTask(sample, false), new DbForTask(contaminants, true)], [mzml], "Task1"));
+
+        Assert.That(warnings, Has.Some.Contains("contaminants.msl holds contaminant targets, and no contaminant library holds decoys"));
+        var table = new DiaPrecursorFile(Path.Combine(output, "AllDiaPrecursors.tsv"));
+        foreach (var row in table.Results)
+            Assert.That(row.Label, Is.EqualTo(contaminantAccessions.Contains(row.ProteinAccession) ? "C" : "T"), row.ProteinAccession);
+        Assert.That(table.Results.Count(r => r.Label == "C"), Is.GreaterThan(0));
+        string results = File.ReadAllText(Path.Combine(output, "results.txt"));
+        Assert.That(results, Does.Contain("contaminants.msl (contaminant: 25 target and 0 decoy precursors)"));
+    }
+
+    /// <summary>A DIA library search reads .msl libraries only: any other spectral library beside one is refused, naming it.</summary>
+    [Test]
+    public void ALibraryThatIsNotAnMslIsRefused()
+    {
+        string folder = Path.Combine(_directory, "not_msl");
+        Directory.CreateDirectory(folder);
+        var run = SyntheticDiaRun.Build(20, _ => true);
+        string mzml = WriteRunMzml(folder, run);
+        string library = run.WriteLibrary(folder);
+        string msp = Path.Combine(folder, "other.msp");
+        File.WriteAllText(msp, "");
+        string output = Path.Combine(folder, "output", "Task1");
+        Directory.CreateDirectory(output);
+
+        Assert.That(() => new DiaLibrarySearchTask().RunTask(output, [new DbForTask(library, false), new DbForTask(msp, false)], [mzml], "Task1"),
+            Throws.TypeOf<MetaMorpheusException>().With.Message.Contains("reads .msl libraries only; other.msp is not one"));
+    }
+
+    /// <summary>
+    /// A contaminant library alone holds nothing of the sample's, and with it given no library would be predicted from a
+    /// protein database beside it. It is refused, saying what to give.
+    /// </summary>
+    [Test]
+    public void OnlyAContaminantLibraryIsRefused()
+    {
+        string folder = Path.Combine(_directory, "only_contaminants");
+        Directory.CreateDirectory(folder);
+        var run = SyntheticDiaRun.Build(20, _ => true);
+        string mzml = WriteRunMzml(folder, run);
+        string library = run.WriteLibrary(folder);
+        string output = Path.Combine(folder, "output", "Task1");
+        Directory.CreateDirectory(output);
+
+        Assert.That(() => new DiaLibrarySearchTask().RunTask(output, [new DbForTask(library, true)], [mzml], "Task1"),
+            Throws.TypeOf<MetaMorpheusException>().With.Message.Contains("Every .msl library given is a contaminant library"));
+    }
 }
 
 /// <summary>

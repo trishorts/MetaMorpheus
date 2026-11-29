@@ -359,6 +359,9 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// <summary>The file name, in the task's output folder, of a given library once decoys are added to it.</summary>
     internal const string LibraryWithDecoysFileName = "DiaLibraryWithDecoys.msl";
 
+    /// <summary>The file name, in the task's output folder, of the one library several given libraries are merged into.</summary>
+    internal const string MergedLibraryFileName = "DiaMergedLibrary.msl";
+
     /// <summary>
     /// The notice given before a library is predicted, so the user knows, before the long network step, that one is being
     /// made, that it is complete with targets and decoys, and where it will be.
