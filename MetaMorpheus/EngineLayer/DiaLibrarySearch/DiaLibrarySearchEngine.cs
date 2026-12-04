@@ -75,6 +75,36 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         _parameters = parameters ?? throw new ArgumentNullException(nameof(parameters));
     }
 
+    /// <summary>Each precursor's position among the library's precursors of its kind, for a sampled search; built on first use.</summary>
+    private int[]? _positionInKind;
+
+    /// <summary>
+    /// Whether the search scores this precursor: every one at stride 1; in a sampled search, those whose position among the
+    /// library's precursors of their kind (targets or decoys, in library order) leaves the sample offset modulo the stride.
+    /// Each kind is counted apart so that targets and decoys are sampled in the library's own proportion whatever order the
+    /// library was written in. By library index alone, a library written with each decoy beside its target gave an even
+    /// stride no decoy at all: q-values passed every target, and calibration's anchors held wrong peaks (on PXD005573 1 h, a
+    /// residual SD of 6 to 45 iRT where 3 is usual).
+    /// </summary>
+    private bool InSample(int precursorIdx)
+    {
+        int stride = _parameters.PrecursorSampleStride;
+        if (stride == 1)
+            return true;
+        if (_positionInKind is null)
+        {
+            // A precursor with no m/z is never queried, so it is left out of the count (null here, position -1)
+            var isDecoy = new bool?[_library.PrecursorCount];
+            foreach (var entry in _library.QueryMzWindow(0, float.MaxValue))
+                isDecoy[entry.PrecursorIdx] = entry.IsDecoy != 0;
+            _positionInKind = new int[isDecoy.Length];
+            int targets = 0, decoys = 0;
+            for (int i = 0; i < isDecoy.Length; i++)
+                _positionInKind[i] = isDecoy[i] switch { true => decoys++, false => targets++, null => -1 };
+        }
+        return _positionInKind[precursorIdx] % stride == _parameters.PrecursorSampleOffset % stride;
+    }
+
     /// <exception cref="MetaMorpheusException">The library holds no decoys, so no q-value could be estimated.</exception>
     protected override MetaMorpheusEngineResults RunSpecific()
     {
@@ -106,8 +136,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
             using var hits = _library.QueryWindow((float)window.Key.Minimum, (float)window.Key.Maximum, (float)irtLow, (float)irtHigh, includeDecoys: true);
             foreach (var candidate in hits.Entries.ToArray())
                 // A precursor without a library time (NaN, as mzLib reads a missing one) has no window to search
-                if (float.IsFinite(candidate.Irt)
-                    && candidate.PrecursorIdx % _parameters.PrecursorSampleStride == _parameters.PrecursorSampleOffset % _parameters.PrecursorSampleStride)
+                if (float.IsFinite(candidate.Irt) && InSample(candidate.PrecursorIdx))
                     work.Add((scans, scanIrts, candidate));
         }
 

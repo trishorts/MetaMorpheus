@@ -362,19 +362,19 @@ public class DiaIrtSelfCalibrationTests
     /// A sample where the provisional window finds no anchor at all is searched over the library's whole iRT range too, and
     /// calibration continues there when that finds enough. A run with dead time then no longer searches the whole library
     /// with a window that cannot work before it widens. On PXD071205's 5-min runs that cost about 38 of calibration's 47 min.
-    /// Here 3000 targets sampled 500 at a time (stride 6): widening only after the whole library takes 6 or more searches,
+    /// Here 6000 targets sampled 1000 at a time (stride 6): widening only after the whole library takes 6 or more searches,
     /// widening at the first empty sample takes 4.
     /// </summary>
     [Test]
     public void AnEmptyProvisionalWindowWidensAtOnce()
     {
         const double deadMinutes = 10;
-        var run = SyntheticDiaRun.Build(3000, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0 && entry.RetentionTime < 30,
+        var run = SyntheticDiaRun.Build(6000, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0 && entry.RetentionTime < 30,
             deadMinutes: deadMinutes);
         using var library = MslLibrary.Load(run.WriteLibrary(_directory));
 
         var calibration = DiaIrtSelfCalibration.Calibrate(run.Scans, library, new DiaLibrarySearchParameters(), new CommonParameters(),
-            firstPassTargetCount: 500);
+            firstPassTargetCount: 1000);
 
         Assert.That(calibration.FirstPassSearches, Is.LessThanOrEqualTo(4));
         for (double irt = -10; irt <= 20; irt += 10)

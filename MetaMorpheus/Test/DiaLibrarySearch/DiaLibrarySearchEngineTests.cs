@@ -217,26 +217,35 @@ public class DiaLibrarySearchEngineTests
     }
 
     /// <summary>
-    /// A sampled search, as calibration's first pass uses, scores only precursors whose library index is a multiple of the
-    /// stride. It samples targets and decoys alike, so the target-decoy competition stays fair.
+    /// A sampled search, as calibration's first pass uses, scores one precursor in every stride of each kind: targets and
+    /// decoys are counted apart, in library order. This run's library is written with each decoy beside its target, and when
+    /// the library index alone chose, an even stride sampled no decoy at all, so every target passed 1% q.
     /// </summary>
     [Test]
-    public void ASampledSearchScoresOnlyEveryStrideThPrecursor()
+    public void ASampledSearchScoresEveryStrideThPrecursorOfEachKind()
     {
         // Decoys elute too: an entry with no signal at all is never scored, and the test needs both classes
         var run = SyntheticDiaRun.Build(200, entry => SyntheticDiaRun.Bucket(entry, 4) != 0);
         using var library = MslLibrary.Load(run.WriteLibrary(_directory));
+        var positionInKind = PositionsInKind(run);
 
         var full = (DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, EndpointMap,
             new DiaLibrarySearchParameters(), new CommonParameters(), [], []).Run();
         var sampled = (DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, EndpointMap,
-            new DiaLibrarySearchParameters(PrecursorSampleStride: 3), new CommonParameters(), [], []).Run();
+            new DiaLibrarySearchParameters(PrecursorSampleStride: 2), new CommonParameters(), [], []).Run();
 
-        Assert.That(sampled.Matches.All(m => m.PrecursorIndex % 3 == 0));
-        Assert.That(sampled.TargetCount, Is.EqualTo(full.Matches.Count(m => !m.IsDecoy && m.PrecursorIndex % 3 == 0)));
-        Assert.That(sampled.DecoyCount, Is.EqualTo(full.Matches.Count(m => m.IsDecoy && m.PrecursorIndex % 3 == 0)));
+        Assert.That(sampled.Matches.All(m => positionInKind[m.PrecursorIndex] % 2 == 0));
+        Assert.That(sampled.TargetCount, Is.EqualTo(full.Matches.Count(m => !m.IsDecoy && positionInKind[m.PrecursorIndex] % 2 == 0)));
+        Assert.That(sampled.DecoyCount, Is.EqualTo(full.Matches.Count(m => m.IsDecoy && positionInKind[m.PrecursorIndex] % 2 == 0)));
         Assert.That(sampled.DecoyCount, Is.GreaterThan(0));
         Assert.Throws<ArgumentOutOfRangeException>(() => new DiaLibrarySearchParameters(PrecursorSampleStride: 0));
+    }
+
+    /// <summary>Each library entry's position among the run's entries of its kind (targets or decoys), in library order.</summary>
+    private static int[] PositionsInKind(SyntheticDiaRun run)
+    {
+        int targets = 0, decoys = 0;
+        return run.Library.Select(entry => entry.IsDecoy ? decoys++ : targets++).ToArray();
     }
 
     /// <summary>
@@ -248,12 +257,13 @@ public class DiaLibrarySearchEngineTests
     {
         var run = SyntheticDiaRun.Build(200, entry => SyntheticDiaRun.Bucket(entry, 4) != 0);
         using var library = MslLibrary.Load(run.WriteLibrary(_directory));
+        var positionInKind = PositionsInKind(run);
 
         var samples = Enumerable.Range(0, 3).Select(offset => ((DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, EndpointMap,
             new DiaLibrarySearchParameters(PrecursorSampleStride: 3) { PrecursorSampleOffset = offset }, new CommonParameters(), [], []).Run()).Matches).ToList();
 
         for (int offset = 0; offset < 3; offset++)
-            Assert.That(samples[offset].All(m => m.PrecursorIndex % 3 == offset), $"offset {offset}");
+            Assert.That(samples[offset].All(m => positionInKind[m.PrecursorIndex] % 3 == offset), $"offset {offset}");
         Assert.That(samples.Sum(s => s.Count), Is.EqualTo(((DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, EndpointMap,
             new DiaLibrarySearchParameters(), new CommonParameters(), [], []).Run()).Matches.Count));
         Assert.Throws<ArgumentOutOfRangeException>(() => new DiaLibrarySearchParameters(PrecursorSampleStride: 3) { PrecursorSampleOffset = 3 });

@@ -12,8 +12,9 @@ namespace EngineLayer.DiaLibrarySearch;
 /// <param name="TopFragmentCount">How many of a library entry's most intense fragments are read and scored.</param>
 /// <param name="ApexHalfWidthScans">Scans on either side of an apex over which fragment co-elution is measured.</param>
 /// <param name="PrecursorSampleStride">
-/// Score only precursors whose library index is a multiple of this; 1 scores them all. Targets and decoys are sampled
-/// alike, so a sampled search's q-values stay fair. Calibration's first pass uses it to spend less time.
+/// Score one precursor in every this many of each kind; 1 scores them all. Targets and decoys are counted apart, in library
+/// order, so both are sampled in the library's own proportion whatever order it was written in, and a sampled search's
+/// q-values stay fair. Calibration's first pass uses it to spend less time.
 /// </param>
 /// <param name="MaxApexCandidates">
 /// Candidate peaks scored per precursor. The classifier's score picks among them, so a precursor whose true peak scores
@@ -333,7 +334,8 @@ public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20
     private readonly int _precursorSampleOffset;
 
     /// <summary>
-    /// Which of the stride's samples is scored: precursors whose library index leaves this remainder. 0 by default. A sampled
+    /// Which of the stride's samples is scored: precursors whose position among their kind (targets or decoys, in library
+    /// order) leaves this remainder. 0 by default. A sampled
     /// search with another offset draws a disjoint sample, so calibration can be repeated to see how much its sample matters.
     /// A search at stride 1 scores every precursor whatever the offset.
     /// </summary>
