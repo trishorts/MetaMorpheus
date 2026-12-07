@@ -1201,6 +1201,29 @@ namespace Test
         }
 
         [Test]
+        [TestCase("TMT18 on K", true)]   // TMTpro: the published weights drop the label
+        [TestCase("TMT10 on K", true)]
+        [TestCase("iTRAQ4plex on K", false)]
+        public static void FdrAnalysisEngine_GetRTPredictor_DefaultChronologer_IsChronologerPtmForTmtLabelledSearches(string label, bool ptm)
+        {
+            // The default name, Chronologer, gives the fine-tuned ChronologerPtm when the search's fixed modifications carry a
+            // TMT-family multiplex label, and the published weights otherwise (the iRT project's DDA gate, D23).
+            var method = typeof(FdrAnalysisEngine).GetMethod("GetRTPredictor",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            IRetentionTimePredictor For(params (string, string)[] fixedMods) => (IRetentionTimePredictor)method.Invoke(null, new object[] { "standard",
+                new List<(string fileName, CommonParameters fileSpecificParameters)>
+                {
+                    ("dummy.mzML", new CommonParameters(rtPredictorName: RTPredictorNames.Chronologer, listOfModsFixed: fixedMods.ToList()))
+                } });
+
+            var labelled = For(("Common Fixed", "Carbamidomethyl on C"), ("Multiplex Label", label), ("Multiplex Label", label.Replace("on K", "on X")));
+            var labelFree = For(("Common Fixed", "Carbamidomethyl on C"));
+
+            Assert.That(labelled, Is.SameAs(ptm ? FdrAnalysisEngine.GetChronologerPtm() : FdrAnalysisEngine.GetChronologer()));
+            Assert.That(labelFree, Is.SameAs(FdrAnalysisEngine.GetChronologer()));
+        }
+
+        [Test]
         [NonParallelizable] // mutates the process-wide Chronologer statics
         public static void FdrAnalysisEngine_GetRTPredictor_ChronologerPtm_NativeLibrariesMissing_ReturnsNull_DoesNotThrow()
         {
