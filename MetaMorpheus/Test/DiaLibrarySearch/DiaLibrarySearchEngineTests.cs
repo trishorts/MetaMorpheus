@@ -1689,6 +1689,13 @@ public class DiaLibrarySearchEngineTests
         Assert.That(new DiaLibrarySearchParameters().InterferenceOwnIonFloor, Is.EqualTo(0));
     }
 
+    /// <summary>Letting a less-modified form explain its modified forms is off by default until it is benchmarked.</summary>
+    [Test]
+    public void InterferenceLessModifiedFormsIsOffByDefault()
+    {
+        Assert.That(new DiaLibrarySearchParameters().InterferenceLessModifiedForms, Is.False);
+    }
+
     /// <summary>Anchors saying the run sits 8 iRT above the library: the error scored is measured from there, and the match keeps its library value for the second pass and the anchors.</summary>
     [Test]
     public void TheCompositionModelMovesTheErrorScored()
