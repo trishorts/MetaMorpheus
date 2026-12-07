@@ -1226,7 +1226,8 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                     _parameters.FragmentTolerancePpm, _parameters.ApexHalfWidthScans, _parameters.MostIntenseFragmentPeak);
             }
             var kept = DiaInterferenceRemoval.Remove(matches, FragmentMzs, WindowOf, (_parameters.InterferenceRtToleranceCycles ?? _parameters.ApexHalfWidthScans + 1) * cycleMinutes,
-                _parameters.FragmentTolerancePpm, _parameters.InterferenceExplainedFragments, Status, _parameters.InterferenceSameMzOnly, OwnIons, _parameters.InterferenceOwnIonFloor);
+                _parameters.FragmentTolerancePpm, _parameters.InterferenceExplainedFragments, Status, _parameters.InterferenceSameMzOnly, OwnIons, _parameters.InterferenceOwnIonFloor,
+                _parameters.InterferenceLessModifiedForms);
             var keptIndices = kept.Select(m => m.PrecursorIndex).ToHashSet();
             removed = matches.Where(m => !keptIndices.Contains(m.PrecursorIndex)).ToList();
             matches = kept;

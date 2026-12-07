@@ -33,10 +33,15 @@ public static class DiaInterferenceRemoval
     /// </param>
     /// <param name="ownIonCoElution">The co-elution of a winner's own ions against a rival it beat (<see cref="OwnIonCoElution"/>); called as (winner, rival).</param>
     /// <param name="ownIonFloor">When above 0, a winner below this against any rival it beat goes too. A value that is not a number is no evidence against it.</param>
+    /// <param name="lessModifiedForms">
+    /// A better match that is a less-modified form of this one (the same base sequence, carrying only some of its modifications) can explain it whatever its m/z, as DIA-NN's removal lets an
+    /// unmodified peptide explain its modified forms. Never the other way round.
+    /// </param>
     /// <returns>The matches that are not explained by a better one, in their input order.</returns>
     public static List<DiaPrecursorMatch> Remove(IReadOnlyList<DiaPrecursorMatch> matches, Func<int, float[]> fragmentMzsByIntensity,
         Func<double, int> windowOf, double rtToleranceMinutes, double tolerancePpm, int explainedFragments, Action<string>? report = null,
-        bool sameMzOnly = false, Func<DiaPrecursorMatch, DiaPrecursorMatch, double>? ownIonCoElution = null, double ownIonFloor = 0)
+        bool sameMzOnly = false, Func<DiaPrecursorMatch, DiaPrecursorMatch, double>? ownIonCoElution = null, double ownIonFloor = 0,
+        bool lessModifiedForms = false)
     {
         ArgumentNullException.ThrowIfNull(matches);
         ArgumentNullException.ThrowIfNull(fragmentMzsByIntensity);
@@ -54,6 +59,10 @@ public static class DiaInterferenceRemoval
         var kept = new Dictionary<int, List<(double Rt, float[] Mzs, double PrecursorMz, int Charge, DiaPrecursorMatch Match)>>();
         bool askOwnIons = ownIonCoElution is not null && ownIonFloor > 0;
         var rivalsOf = new Dictionary<int, (DiaPrecursorMatch Winner, List<DiaPrecursorMatch> Rivals)>();
+        // Each taking part's base sequence and modifications, parsed once, when a less-modified form may explain
+        var forms = lessModifiedForms
+            ? matches.Where((m, i) => q[i] <= ProvisionalQValue).ToDictionary(m => m.PrecursorIndex, m => Form.Of(m.FullSequence))
+            : null;
         foreach (var match in matches.Where((m, i) => q[i] <= ProvisionalQValue).OrderByDescending(m => m.Score).ThenBy(m => m.PrecursorIndex))
         {
             considered++;
@@ -62,8 +71,9 @@ public static class DiaInterferenceRemoval
             float[] checkedMzs = own.Take(CheckedFragments).ToArray();
 
             // How many checked fragments a better match explains, or -1 when it cannot explain this one at all
-            int ExplainedBy(double rt, float[] mzs, double betterMz, int betterCharge) =>
-                Math.Abs(rt - match.ApexRt.Value) > rtToleranceMinutes || (sameMzOnly && !SameOrIsotope(match.PrecursorMz, betterMz, betterCharge, tolerancePpm))
+            int ExplainedBy(double rt, float[] mzs, double betterMz, int betterCharge, DiaPrecursorMatch betterMatch) =>
+                Math.Abs(rt - match.ApexRt.Value) > rtToleranceMinutes || (sameMzOnly && !SameOrIsotope(match.PrecursorMz, betterMz, betterCharge, tolerancePpm)
+                    && !(forms is not null && forms[betterMatch.PrecursorIndex].IsLessModifiedFormOf(forms[match.PrecursorIndex])))
                     ? -1
                     : checkedMzs.Count(mz => mzs.Any(other => Math.Abs(other - mz) <= mz * tolerancePpm * 1e-6));
 
@@ -72,9 +82,9 @@ public static class DiaInterferenceRemoval
             {
                 if (!kept.TryGetValue(w, out var better))
                     continue;
-                foreach (var (rt, mzs, betterMz, betterCharge, _) in better)
+                foreach (var (rt, mzs, betterMz, betterCharge, betterMatch) in better)
                 {
-                    int count = ExplainedBy(rt, mzs, betterMz, betterCharge);
+                    int count = ExplainedBy(rt, mzs, betterMz, betterCharge, betterMatch);
                     if (count < 0)
                         continue;
                     neighbours++;
@@ -99,7 +109,7 @@ public static class DiaInterferenceRemoval
                             continue;
                         foreach (var (rt, mzs, betterMz, betterCharge, candidate) in better)
                         {
-                            int count = ExplainedBy(rt, mzs, betterMz, betterCharge);
+                            int count = ExplainedBy(rt, mzs, betterMz, betterCharge, candidate);
                             if (count >= explainedFragments && (count > most || (count == most && candidate.Score > winner!.Score)))
                             {
                                 most = count;
@@ -225,6 +235,20 @@ public static class DiaInterferenceRemoval
             if (scans[middle].RetentionTime < rtMinutes) low = middle + 1; else high = middle;
         }
         return low;
+    }
+
+    /// <summary>A precursor's base sequence and its modifications by position, read from its full sequence.</summary>
+    private sealed record Form(string BaseSequence, Dictionary<int, string> Modifications)
+    {
+        public static Form Of(string fullSequence) => new(fullSequence.GetBaseSequenceFromFullSequence(), fullSequence.ParseModifications());
+
+        /// <summary>
+        /// This form is a less-modified form of the other: the same base sequence, carrying only some of its modifications, each at the same position.
+        /// A modification both carry, such as a fixed one, cancels.
+        /// </summary>
+        public bool IsLessModifiedFormOf(Form other) =>
+            Modifications.Count < other.Modifications.Count && BaseSequence == other.BaseSequence
+            && Modifications.All(mod => other.Modifications.TryGetValue(mod.Key, out string? same) && same == mod.Value);
     }
 
     /// <summary>The weaker precursor's m/z is the better one's, or the better one's +1 isotope.</summary>

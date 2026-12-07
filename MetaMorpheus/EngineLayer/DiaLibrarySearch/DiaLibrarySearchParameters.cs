@@ -201,6 +201,10 @@ namespace EngineLayer.DiaLibrarySearch;
 /// entrapment FDP of 1%. On a species arm it gained 3.46% on HF-X and lost 0.92% on the 1 h run (two seeds), and gained 3.9-5.9% on four further PXD005573 HeLa runs. Null expects it at its
 /// library value.
 /// </param>
+/// <param name="InterferenceLessModifiedForms">
+/// Interference removal also lets a better co-eluting form of the same sequence that carries only some of a match's modifications explain it, whatever its precursor m/z, as
+/// DIA-NN's removal does: a modified form riding on its unmodified form's signal goes. One direction only, so the less-modified form is never removed this way. Calibration keeps it off.
+/// </param>
 /// <param name="ClassifierModel">The model the rescorer fits in each fold: a linear discriminant, or a small neural-network ensemble (DIA-NN's approach).</param>
 public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20, double IrtHalfWindow = 20,
     int TopFragmentCount = 12, int ApexHalfWidthScans = 3, int PrecursorSampleStride = 1, int MaxApexCandidates = 30, double ClassifierTrainingQValue = 0.01,
@@ -255,7 +259,8 @@ public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20
     double InterferenceOwnIonShareCeiling = 1,
     bool NeighbourEvidence = true,
     DiaFragmentIntensityModel? FragmentIntensities = null,
-    DiaIrtCompositionModel? IrtComposition = null)
+    DiaIrtCompositionModel? IrtComposition = null,
+    bool InterferenceLessModifiedForms = false)
 {
     /// <summary>
     /// The MS1 tolerance a search uses: <see cref="Ms1ToleranceSpreadMultiple"/> times the calibrated offset's residual

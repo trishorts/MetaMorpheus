@@ -131,6 +131,72 @@ public class DiaInterferenceRemovalTests
         Assert.That(kept.Any(m => m.PrecursorIndex == 1), Is.EqualTo(survives));
     }
 
+    private const string Oxidation = "[Common Variable:Oxidation on M]";
+    private const string Carbamidomethyl = "[Common Fixed:Carbamidomethyl on C]";
+    private const string Methylation = "[Common Biological:Methylation on K]";
+
+    private static DiaPrecursorMatch Form(int index, string fullSequence, double score, double mz, bool isDecoy = false) =>
+        new(index, fullSequence, 2, mz, isDecoy, new Irt(0), new RtMinutes(10), new Irt(0), score, [score]);
+
+    private static List<DiaPrecursorMatch> RemoveWithLessModifiedForms(List<DiaPrecursorMatch> matches, Dictionary<int, float[]> fragments, bool lessModifiedForms = true) =>
+        DiaInterferenceRemoval.Remove(matches,
+            index => fragments.TryGetValue(index, out var mzs) ? mzs : Enumerable.Range(0, 6).Select(i => 2000f + index * 7 + i).ToArray(),
+            mz => (int)((mz - 400) / 25), RtTolerance, Ppm, Explained, sameMzOnly: true, lessModifiedForms: lessModifiedForms);
+
+    /// <summary>
+    /// A modified form that co-elutes with its own better-scoring, less-modified form and shares its top fragments rides on
+    /// that form's signal, whatever its m/z. On a PTM-rich library 3.4-3.7% of targets at 1% q were such forms, about 90% of
+    /// them without an MS1 ion of their own; DIA-NN's interference removal leaves 0.07-0.21%. Same-m/z pairing alone never
+    /// pairs them, since the forms differ in mass.
+    /// </summary>
+    [TestCase("PEPMIDEK", "PEPM" + Oxidation + "IDEK", 6, false, TestName = "An oxidized form is explained by its unmodified form")]
+    [TestCase("PEPC" + Carbamidomethyl + "MIDEK", "PEPC" + Carbamidomethyl + "M" + Oxidation + "IDEK", 6, false, TestName = "A modification both carry does not count")]
+    [TestCase("PEPM" + Oxidation + "IDEMK", "PEPM" + Oxidation + "IDEM" + Oxidation + "K", 6, false, TestName = "A form with one modification fewer explains")]
+    [TestCase("PEPMIDEK", "PEPM" + Oxidation + "IDEK", 3, true, TestName = "Too few shared fragments do not explain")]
+    [TestCase("PEPTIDEK", "PEPM" + Oxidation + "IDEK", 6, true, TestName = "Another sequence does not explain")]
+    [TestCase("PEPMIDEK" + Methylation, "PEPM" + Oxidation + "IDEK", 6, true, TestName = "A form with a modification the match lacks does not explain")]
+    public void WithLessModifiedFormsAModifiedFormIsExplainedByItsLessModifiedForm(string better, string modified, int shared, bool survives)
+    {
+        var matches = Background().Append(Form(0, better, 5, 500)).Append(Form(1, modified, 4.9, 508)).ToList();
+
+        var kept = RemoveWithLessModifiedForms(matches, new() { [0] = Base, [1] = Sharing(shared) });
+
+        Assert.That(kept.Any(m => m.PrecursorIndex == 1), Is.EqualTo(survives));
+    }
+
+    [Test]
+    public void WithoutLessModifiedFormsAModifiedFormAtAnotherMzIsKept()
+    {
+        var matches = Background().Append(Form(0, "PEPMIDEK", 5, 500)).Append(Form(1, "PEPM" + Oxidation + "IDEK", 4.9, 508)).ToList();
+
+        var kept = RemoveWithLessModifiedForms(matches, new() { [0] = Base, [1] = Sharing(6) }, lessModifiedForms: false);
+
+        Assert.That(kept, Has.Count.EqualTo(matches.Count));
+    }
+
+    /// <summary>One direction only: a modified form never explains its less-modified form, so the rule cannot drop a real
+    /// unmodified peptide for a false modified one that happens to score better.</summary>
+    [Test]
+    public void ALessModifiedFormIsNeverExplainedByItsModifiedForm()
+    {
+        var matches = Background().Append(Form(0, "PEPM" + Oxidation + "IDEK", 5, 508)).Append(Form(1, "PEPMIDEK", 4.9, 500)).ToList();
+
+        var kept = RemoveWithLessModifiedForms(matches, new() { [0] = Base, [1] = Sharing(6) });
+
+        Assert.That(kept, Has.Count.EqualTo(matches.Count));
+    }
+
+    /// <summary>Decoys go the same way as targets, so the target-decoy estimate stays fair.</summary>
+    [Test]
+    public void ADecoysModifiedFormIsExplainedByItsLessModifiedFormToo()
+    {
+        var matches = Background().Append(Form(0, "EDIMPEPK", 5, 500, isDecoy: true)).Append(Form(1, "EDIM" + Oxidation + "PEPK", 4.9, 508, isDecoy: true)).ToList();
+
+        var kept = RemoveWithLessModifiedForms(matches, new() { [0] = Base, [1] = Sharing(6) });
+
+        Assert.That(kept.Select(m => m.PrecursorIndex), Does.Contain(0).And.Not.Contain(1));
+    }
+
     private static List<DiaPrecursorMatch> RemoveWithOwnIons(List<DiaPrecursorMatch> matches, Dictionary<int, float[]> fragments,
         Func<DiaPrecursorMatch, DiaPrecursorMatch, double> ownIons, double floor = 0.1, Action<string>? report = null) =>
         DiaInterferenceRemoval.Remove(matches,
