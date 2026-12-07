@@ -136,7 +136,7 @@ public class DiaInterferenceRemovalTests
     private const string Methylation = "[Common Biological:Methylation on K]";
 
     private static DiaPrecursorMatch Form(int index, string fullSequence, double score, double mz, bool isDecoy = false) =>
-        new(index, fullSequence, 2, mz, isDecoy, new Irt(0), new RtMinutes(10), new Irt(0), score, [score]);
+        new(index, fullSequence, 2, mz, isDecoy, new Irt(0), new RtMinutes(10), new Irt(0), score, [(float)score]);
 
     private static List<DiaPrecursorMatch> RemoveWithLessModifiedForms(List<DiaPrecursorMatch> matches, Dictionary<int, float[]> fragments, bool lessModifiedForms = true) =>
         DiaInterferenceRemoval.Remove(matches,
