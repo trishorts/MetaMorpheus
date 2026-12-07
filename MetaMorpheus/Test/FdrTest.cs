@@ -1155,6 +1155,7 @@ namespace Test
 
         [Test]
         [TestCase(RTPredictorNames.Chronologer, typeof(ChronologerRetentionTimePredictor))]
+        [TestCase(RTPredictorNames.ChronologerPtm, typeof(ChronologerRetentionTimePredictor))]
         [TestCase(RTPredictorNames.SSRCalc, typeof(SSRCalc3RetentionTimePredictor))]
         public static void FdrAnalysisEngine_GetRTPredictor_ReturnsExpectedLocalPredictor(
             string rtPredictorName, Type expectedType)
@@ -1173,6 +1174,87 @@ namespace Test
             var result = method.Invoke(null, new object[] { "standard", fsp });
             Assert.That(result, Is.Not.Null);
             Assert.That(result, Is.InstanceOf(expectedType));
+        }
+
+        [Test]
+        public static void FdrAnalysisEngine_GetRTPredictor_ChronologerPtm_EncodesWhatThePublishedWeightsDrop()
+        {
+            // ChronologerPtm is mzLib's fine-tuned, modification-aware Chronologer. MetaMorpheus builds Chronologer with
+            // RemoveIncompatibleElements, so the published weights do not refuse a deamidated peptide: they drop the
+            // modification and predict the unmodified one. The fine-tuned weights encode it.
+            var method = typeof(FdrAnalysisEngine).GetMethod("GetRTPredictor",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            IRetentionTimePredictor For(string name) => (IRetentionTimePredictor)method.Invoke(null, new object[] { "standard",
+                new List<(string fileName, CommonParameters fileSpecificParameters)> { ("dummy.mzML", new CommonParameters(rtPredictorName: name)) } });
+            var published = For(RTPredictorNames.Chronologer);
+            var ptm = For(RTPredictorNames.ChronologerPtm);
+            Assert.That(ptm, Is.Not.Null);
+
+            var unmodified = new PeptideWithSetModifications("PEPTIDENK", GlobalVariables.AllModsKnownDictionary);
+            var deamidated = new PeptideWithSetModifications("PEPTIDEN[Common Artifact:Deamidation on N]K", GlobalVariables.AllModsKnownDictionary);
+
+            Assert.That(published.GetFormattedSequence(deamidated, out _), Is.EqualTo(published.GetFormattedSequence(unmodified, out _)),
+                "the published weights drop the deamidation");
+            Assert.That(ptm.GetFormattedSequence(deamidated, out _), Is.Not.EqualTo(ptm.GetFormattedSequence(unmodified, out _)),
+                "the fine-tuned weights encode it");
+            Assert.That(ptm.PredictRetentionTimeEquivalent(deamidated, out _), Is.Not.Null);
+        }
+
+        [Test]
+        [TestCase("TMT18 on K", true)]   // TMTpro: the published weights drop the label
+        [TestCase("TMT10 on K", true)]
+        [TestCase("iTRAQ4plex on K", false)]
+        public static void FdrAnalysisEngine_GetRTPredictor_DefaultChronologer_IsChronologerPtmForTmtLabelledSearches(string label, bool ptm)
+        {
+            // The default name, Chronologer, gives the fine-tuned ChronologerPtm when the search's fixed modifications carry a
+            // TMT-family multiplex label, and the published weights otherwise (the iRT project's DDA gate, D23).
+            var method = typeof(FdrAnalysisEngine).GetMethod("GetRTPredictor",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            IRetentionTimePredictor For(params (string, string)[] fixedMods) => (IRetentionTimePredictor)method.Invoke(null, new object[] { "standard",
+                new List<(string fileName, CommonParameters fileSpecificParameters)>
+                {
+                    ("dummy.mzML", new CommonParameters(rtPredictorName: RTPredictorNames.Chronologer, listOfModsFixed: fixedMods.ToList()))
+                } });
+
+            var labelled = For(("Common Fixed", "Carbamidomethyl on C"), ("Multiplex Label", label), ("Multiplex Label", label.Replace("on K", "on X")));
+            var labelFree = For(("Common Fixed", "Carbamidomethyl on C"));
+
+            Assert.That(labelled, Is.SameAs(ptm ? FdrAnalysisEngine.GetChronologerPtm() : FdrAnalysisEngine.GetChronologer()));
+            Assert.That(labelFree, Is.SameAs(FdrAnalysisEngine.GetChronologer()));
+        }
+
+        [Test]
+        [NonParallelizable] // mutates the process-wide Chronologer statics
+        public static void FdrAnalysisEngine_GetRTPredictor_ChronologerPtm_NativeLibrariesMissing_ReturnsNull_DoesNotThrow()
+        {
+            // The fine-tuned weights run on TorchSharp too, so they share the published model's fallback: a search
+            // without the native libraries loses the RT feature's accuracy, never the search.
+            var method = typeof(FdrAnalysisEngine).GetMethod("GetRTPredictor",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            var overrideField = ChronologerFactoryOverrideField();
+            var warnedField = AlreadyWarnedAboutChronologerField();
+            var originalOverride = overrideField.GetValue(null);
+            var originalWarned = warnedField.GetValue(null);
+            try
+            {
+                warnedField.SetValue(null, false);
+                overrideField.SetValue(null, (Func<ChronologerRetentionTimePredictor>)(() =>
+                    throw new TypeInitializationException("TorchSharp.torch", new DllNotFoundException("Unable to load DLL 'LibTorchSharp'"))));
+                var fsp = new List<(string fileName, CommonParameters fileSpecificParameters)>
+                {
+                    ("dummy.mzML", new CommonParameters(rtPredictorName: RTPredictorNames.ChronologerPtm))
+                };
+
+                object result = "not called";
+                Assert.DoesNotThrow(() => result = method.Invoke(null, new object[] { "standard", fsp }));
+                Assert.That(result, Is.Null);
+                Assert.That(warnedField.GetValue(null), Is.True, "the fallback warned");
+            }
+            finally
+            {
+                overrideField.SetValue(null, originalOverride);
+                warnedField.SetValue(null, originalWarned);
+            }
         }
 
         private static IEnumerable<TestCaseData> GetChronologerFailureCases()
