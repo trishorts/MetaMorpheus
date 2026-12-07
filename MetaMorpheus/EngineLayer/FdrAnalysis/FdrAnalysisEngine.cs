@@ -546,11 +546,14 @@ namespace EngineLayer.FdrAnalysis
                 return null;
 
             // Get predictor name from the first file's parameters
-            var predictorName = fileSpecificParameters.FirstOrDefault().fileSpecificParameters?.RTPredictorName;
+            var parameters = fileSpecificParameters.FirstOrDefault().fileSpecificParameters;
+            var predictorName = parameters?.RTPredictorName;
 
             return predictorName switch
             {
-                RTPredictorNames.Chronologer => GetChronologer(),
+                // The default: the fine-tuned weights on TMT-labelled searches, whose labels the published weights drop or
+                // encode no better, and the published weights otherwise (the iRT project's DDA gate)
+                RTPredictorNames.Chronologer => IsTmtLabelled(parameters) ? GetChronologerPtm() : GetChronologer(),
                 RTPredictorNames.ChronologerPtm => GetChronologerPtm(),
                 RTPredictorNames.SSRCalc => new SSRCalc3RetentionTimePredictor(),
                 RTPredictorNames.Prosit2019iRT => new Prosit2019iRT(),
@@ -558,6 +561,10 @@ namespace EngineLayer.FdrAnalysis
                 _ => null
             };
         }
+
+        /// <summary>Whether a search's fixed modifications carry a TMT-family multiplex label (TMT6/10/11, TMT18 for TMTpro).</summary>
+        private static bool IsTmtLabelled(CommonParameters parameters) =>
+            parameters?.ListOfModsFixed?.Any(m => m.Item1 == "Multiplex Label" && m.Item2.StartsWith("TMT", StringComparison.Ordinal)) == true;
 
         private static bool _alreadyWarnedAboutChronologer = false;
 
