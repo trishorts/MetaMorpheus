@@ -30,6 +30,15 @@ namespace EngineLayer.FdrAnalysis
         // Used exclusively by unit tests to inject a throwing factory without touching the readonly fields.
         internal static Func<ChronologerRetentionTimePredictor> _chronologerFactoryOverride = null;
 
+        // ChronologerPtm's steepness model: each peptide's covariates for a per-file calibration of PEP's retention times
+        private static readonly Lazy<ChronologerSteepnessPredictor> _chronologerSteepnessInstance =
+            new Lazy<ChronologerSteepnessPredictor>(
+                () => ChronologerSteepnessPredictor.CreatePtm(),
+                System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
+
+        // When non-null, GetChronologerSteepness() calls this factory instead of its Lazy<>. Unit tests only.
+        internal static Func<ChronologerSteepnessPredictor> _steepnessFactoryOverride = null;
+
         private List<SpectralMatch> AllPsms;
         private readonly int MassDiffAcceptorNumNotches;
         private readonly string AnalysisType;
@@ -529,10 +538,12 @@ namespace EngineLayer.FdrAnalysis
             string searchType = GetPepSearchType(psms[0]);
 
             var rtPredictor = GetRTPredictor(searchType, fileSpecificParameters);
+            // ChronologerPtm's retention times are calibrated per file with its steepness model
+            var steepness = rtPredictor != null && PredictsWithChronologerPtm(searchType, fileSpecificParameters) ? GetChronologerSteepness() : null;
             // Iteration is on by default (SearchParameters.IterativePepTraining), read only by PostSearchAnalysisTask's main
             // FDR pass. Every other caller trains once, as before iteration existed: glyco, crosslink and nonspecific
             // searches, and the variant-peptide passes.
-            var pepEngine = new PepAnalysisEngine(psms, searchType, fileSpecificParameters, outputFolder, rtPredictor)
+            var pepEngine = new PepAnalysisEngine(psms, searchType, fileSpecificParameters, outputFolder, rtPredictor, steepness)
             {
                 MaxTrainingRounds = iterativePepTraining ? PepAnalysisEngine.IterativeTrainingRoundCap : 1
             };
@@ -549,17 +560,29 @@ namespace EngineLayer.FdrAnalysis
             var parameters = fileSpecificParameters.FirstOrDefault().fileSpecificParameters;
             var predictorName = parameters?.RTPredictorName;
 
+            if (PredictsWithChronologerPtm(searchType, fileSpecificParameters))
+                return GetChronologerPtm();
+
             return predictorName switch
             {
-                // The default: the fine-tuned weights on TMT-labelled searches, whose labels the published weights drop or
-                // encode no better, and the published weights otherwise (the iRT project's DDA gate)
-                RTPredictorNames.Chronologer => IsTmtLabelled(parameters) ? GetChronologerPtm() : GetChronologer(),
-                RTPredictorNames.ChronologerPtm => GetChronologerPtm(),
+                RTPredictorNames.Chronologer => GetChronologer(),
                 RTPredictorNames.SSRCalc => new SSRCalc3RetentionTimePredictor(),
                 RTPredictorNames.Prosit2019iRT => new Prosit2019iRT(),
                 RTPredictorNames.Prosit2020iRTTMT => new Prosit2020iRTTMT(),
                 _ => null
             };
+        }
+
+        /// <summary>
+        /// Whether PEP predicts retention times with ChronologerPtm: chosen by name, or the default on a TMT-labelled search,
+        /// whose labels the published weights drop or encode no better (the iRT project's DDA gate).
+        /// </summary>
+        private static bool PredictsWithChronologerPtm(string searchType, List<(string fileName, CommonParameters fileSpecificParameters)> fileSpecificParameters)
+        {
+            var parameters = fileSpecificParameters.FirstOrDefault().fileSpecificParameters;
+            return searchType == "standard"
+                   && (parameters?.RTPredictorName == RTPredictorNames.ChronologerPtm
+                       || parameters?.RTPredictorName == RTPredictorNames.Chronologer && IsTmtLabelled(parameters));
         }
 
         /// <summary>Whether a search's fixed modifications carry a TMT-family multiplex label (TMT6/10/11, TMT18 for TMTpro).</summary>
@@ -581,6 +604,33 @@ namespace EngineLayer.FdrAnalysis
         /// with the same fallback as <see cref="GetChronologer"/>: it runs on TorchSharp too.
         /// </summary>
         internal static IRetentionTimePredictor GetChronologerPtm() => LoadChronologer(() => _chronologerPtmInstance.Value);
+
+        private static bool _alreadyWarnedAboutSteepness = false;
+
+        /// <summary>
+        /// ChronologerPtm's steepness model (<see cref="ChronologerSteepnessPredictor.CreatePtm"/>), or null when it cannot be
+        /// loaded: PEP then calibrates nothing with it and keeps its binned retention-time z-score, with one warning. It runs
+        /// on TorchSharp, as Chronologer does.
+        /// </summary>
+        internal static ChronologerSteepnessPredictor GetChronologerSteepness()
+        {
+            try
+            {
+                return _steepnessFactoryOverride != null
+                    ? _steepnessFactoryOverride()
+                    : _chronologerSteepnessInstance.Value;
+            }
+            catch (Exception e)
+            {
+                if (!_alreadyWarnedAboutSteepness)
+                {
+                    _alreadyWarnedAboutSteepness = true;
+                    WarnStatic("ChronologerPtm's steepness calibration was skipped due to an exception (" + e.Message.Trim() +
+                        "). PEP will use ChronologerPtm's retention times without it.");
+                }
+                return null;
+            }
+        }
 
         private static IRetentionTimePredictor LoadChronologer(Func<ChronologerRetentionTimePredictor> load)
         {
