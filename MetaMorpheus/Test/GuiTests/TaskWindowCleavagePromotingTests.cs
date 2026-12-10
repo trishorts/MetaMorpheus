@@ -31,11 +31,17 @@ namespace Test.GuiTests
                 Is.EqualTo(hasARequirement));
         }
 
-        /// <summary>StcE alone and in a co-digest, whose trypsin motifs carry no requirement.</summary>
+        /// <summary>Each O-glycoprotease alone and in its co-digest, whose trypsin motifs carry no requirement.</summary>
         [Test]
         [TestCase("StcE")]
         [TestCase("StcE-trypsin")]
-        public static void StcE_AndItsCoDigest_AreRecommendedTheBox(string protease) =>
+        [TestCase("OpeRATOR")]
+        [TestCase("OpeRATOR-trypsin|P")]
+        [TestCase("IMPa")]
+        [TestCase("IMPa-trypsin|P")]
+        [TestCase("SmE")]
+        [TestCase("SmE-trypsin|P")]
+        public static void EachOGlycoprotease_AndItsCoDigest_AreRecommendedTheBox(string protease) =>
             Assert.That(TaskWindowCleavagePromoting.RecommendTickingTheBox(ProteaseDictionary.Dictionary[protease], false,
                 CleavageSpecificity.Full), Is.True);
 
