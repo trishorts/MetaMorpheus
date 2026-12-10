@@ -17,7 +17,8 @@ public static class TaskWindowDiaLibrarySearch
 {
     /// <summary>The text the window shows for each parameter, the decoy kind it has chosen, and whether the proteins a given library lacks are predicted.</summary>
     public sealed record Fields(string FragmentTolerancePpm, string Ms1TolerancePpm, string ClassifierSeed,
-        string LibraryPrecursorCharges, string LibraryNce, DiaLibraryDecoys LibraryDecoys, bool PredictProteinsNotInLibrary = false);
+        string LibraryPrecursorCharges, string LibraryNce, DiaLibraryDecoys LibraryDecoys, bool PredictProteinsNotInLibrary = false,
+        bool WriteDecoys = true, bool WriteContaminants = true);
 
     /// <summary>What the window shows for the loaded task's parameters.</summary>
     public static Fields Load(DiaLibrarySearchTaskParameters loaded) =>
@@ -27,7 +28,9 @@ public static class TaskWindowDiaLibrarySearch
             string.Join(", ", loaded.LibraryPrecursorCharges),
             loaded.LibraryNce.ToString(CultureInfo.InvariantCulture),
             loaded.LibraryDecoys,
-            loaded.PredictProteinsNotInLibrary);
+            loaded.PredictProteinsNotInLibrary,
+            loaded.WriteDecoys,
+            loaded.WriteContaminants);
 
     /// <summary>Why <paramref name="shown"/> cannot be saved, one line per field that is wrong, or null when it can.</summary>
     public static string Error(Fields shown)
@@ -57,6 +60,8 @@ public static class TaskWindowDiaLibrarySearch
         LibraryNce = Integer(shown.LibraryNce)!.Value,
         LibraryDecoys = shown.LibraryDecoys,
         PredictProteinsNotInLibrary = shown.PredictProteinsNotInLibrary,
+        WriteDecoys = shown.WriteDecoys,
+        WriteContaminants = shown.WriteContaminants,
     };
 
     private static double? Number(string text) =>
