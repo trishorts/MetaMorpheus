@@ -61,6 +61,18 @@ public class DiaLibrarySearchTaskParameters
     /// </summary>
     public bool PredictProteinsNotInLibrary { get; set; }
 
+    /// <summary>
+    /// Whether the precursor, peptide and protein-group tables list the decoys (label D) that pass the q-value threshold, as
+    /// the search task's SearchParameters.WriteDecoys does. True by default. results.txt counts targets either way.
+    /// </summary>
+    public bool WriteDecoys { get; set; } = true;
+
+    /// <summary>
+    /// Whether the tables list contaminants (label C: a target whose proteins are all in a contaminant database), as the
+    /// search task's SearchParameters.WriteContaminants does. True by default. results.txt counts them either way.
+    /// </summary>
+    public bool WriteContaminants { get; set; } = true;
+
     /// <summary>The engine's parameters for these settings, before a run's calibration is applied.</summary>
     public DiaLibrarySearchParameters ToEngineParameters() => new()
     {
