@@ -24,8 +24,9 @@ using TaskLayer;
 namespace Test
 {
     /// <summary>
-    /// The spectral-library update when the library is an .msl (PostSearchAnalysisTaskMsl.cs): spectra, then times
-    /// calibrated onto the iRT scale per raw file, then predicted times for entries never measured.
+    /// The spectral-library update when the library is an .msl, and a new library written as .msl
+    /// (PostSearchAnalysisTaskMsl.cs): spectra, then times calibrated onto the iRT scale per raw file, then predicted
+    /// times for entries never measured.
     ///
     /// Nothing here touches the network: the Koina predictor is replaced through PostSearchAnalysisTask.IrtPredictor
     /// with a table of iRT values, and each raw file's scan times are a straight line of those values. The live
@@ -356,6 +357,80 @@ namespace Test
             Assert.That(replaced.DissociationType, Is.EqualTo(DissociationType.Unknown), "Autodetect decides per scan, and a PSM does not record it");
         }
 
+        [Test]
+        public void ANewLibrary_IsWrittenAsMsl_WithEachFilesTimesOnTheIrtScale()
+        {
+            var asked = new List<string>();
+            var task = TaskWriting(sequences =>
+            {
+                asked.AddRange(sequences);
+                return sequences.Select(PredictedIrt).ToArray();
+            });
+
+            task.SpectralLibraryGeneration();
+
+            string written = Directory.GetFiles(_folder, "SpectralLibrary_*").Single();
+            Assert.That(Path.GetExtension(written), Is.EqualTo(".msl"));
+            Assert.That(File.Exists(Path.Combine(_folder, "SpectralLibraryGeneration_crash.txt")), Is.False);
+            Assert.That(_warnings, Is.Empty);
+            AssertTheDiaLibrarySearchOpens(written);
+
+            using var library = MslLibrary.Load(written);
+            var entries = library.GetAllEntries().ToDictionary(e => e.FullSequence);
+            Assert.That(entries, Has.Count.EqualTo(Peptides.Count + 1));
+            Assert.That(entries.Values.Select(e => e.IsDecoy), Is.All.False);
+
+            // Each identified peptide: file A's spectrum (the higher score) and dissociation type, and a time from both
+            // files, mapped onto the iRT scale
+            foreach (var (sequence, irt) in Peptides)
+            {
+                var entry = entries[sequence];
+                Assert.That(entry.RtStatus, Is.Not.EqualTo(MslFormat.RetentionTimeStatus.None), sequence);
+                Assert.That(entry.RtIsCalibrated, Is.False, sequence);
+                Assert.That(entry.RetentionTime, Is.EqualTo(irt).Within(2), sequence);
+                Assert.That(entry.DissociationType, Is.EqualTo(DissociationType.CID), sequence);
+            }
+            Assert.That(entries[InTheVoid].RetentionTime, Is.NaN, "a time in the void is refused, and nothing predicts it");
+            Assert.That(asked, Is.Unique);
+
+            string summary = task.Parameters.SearchTaskResults.ToString();
+            Assert.That(summary, Does.Contain($"Spectral library written as .msl: {Path.GetFileName(written)}. Spectra: {Peptides.Count + 1}; " +
+                $"{Peptides.Count + 1} given their file's dissociation type."));
+            Assert.That(summary, Does.Contain("2 of 2 files calibrated"));
+        }
+
+        [Test]
+        public void ANewLibrary_InAKoinaOutage_IsWrittenWithoutTimes_AndSaysWhy()
+        {
+            var task = TaskWriting(_ => throw new HttpRequestException("Koina is unreachable"));
+
+            task.SpectralLibraryGeneration();
+
+            string written = Directory.GetFiles(_folder, "SpectralLibrary_*").Single();
+            AssertTheDiaLibrarySearchOpens(written);
+            using var library = MslLibrary.Load(written);
+            var entries = library.GetAllEntries().ToList();
+            Assert.That(entries, Has.Count.EqualTo(Peptides.Count + 1));
+            Assert.That(entries.Select(e => e.RetentionTime), Is.All.NaN, "no run minutes are written");
+
+            Assert.That(_warnings.Single(), Does.Contain("retention times were not updated: HttpRequestException: Koina is unreachable"));
+            string summary = task.Parameters.SearchTaskResults.ToString();
+            Assert.That(summary, Does.Contain("Spectral library written as .msl"));
+            Assert.That(summary, Does.Contain("Retention times not updated: HttpRequestException: Koina is unreachable"));
+        }
+
+        [Test]
+        public void WithoutTheMslOption_ANewLibrary_IsWrittenAsMsp_WithoutAskingProsit()
+        {
+            var task = TaskWriting(_ => throw new AssertionException("Prosit must not be asked"));
+            task.Parameters.SearchParameters.WriteSpectralLibraryAsMsl = false;
+
+            task.SpectralLibraryGeneration();
+
+            Assert.That(Path.GetExtension(Directory.GetFiles(_folder, "SpectralLibrary_*").Single()), Is.EqualTo(".msp"));
+            Assert.That(File.Exists(Path.Combine(_folder, "SpectralLibraryGeneration_crash.txt")), Is.False);
+        }
+
         /// <summary>
         /// The DIA library search refuses a library holding run minutes (DiaLibrarySearchTask.OpenLibrary); what the update
         /// writes must open there, times or not.
@@ -417,13 +492,21 @@ namespace Test
             }
             psms.Add(Psm(InTheVoid, FileA, 1.0, score: 60));
             psms.Add(Psm(InTheVoid, FileB, 1.0, score: 50));
-            var task = TaskWithLibraries(libraryPath);
+            var task = libraryPath is null ? TaskWithLibraries() : TaskWithLibraries(libraryPath);
             task.IrtPredictor = predictor;
             task.Parameters.AllSpectralMatches = psms;
             task.FileSpecificParameters = new List<(string, CommonParameters)>
             {
                 (FileA, new CommonParameters(dissociationType: DissociationType.CID))
             };
+            return task;
+        }
+
+        /// <summary>A task writing a new .msl library from the search of <see cref="TaskUpdating"/>, with no library given.</summary>
+        private PostSearchAnalysisTask TaskWriting(Func<IReadOnlyList<string>, IReadOnlyList<double>> predictor)
+        {
+            var task = TaskUpdating(null, predictor);
+            task.Parameters.SearchParameters = new SearchParameters { WriteSpectralLibrary = true, WriteSpectralLibraryAsMsl = true };
             return task;
         }
 

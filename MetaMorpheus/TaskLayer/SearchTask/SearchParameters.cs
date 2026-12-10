@@ -118,6 +118,14 @@ namespace TaskLayer
         public bool WriteIndividualFiles { get; set; }
         public bool WriteSpectralLibrary { get; set; }
         /// <summary>
+        /// With <see cref="WriteSpectralLibrary"/>, write the library as <c>.msl</c> rather than <c>.msp</c>, with each
+        /// retention time on the iRT scale: each spectra file is calibrated against Prosit 2025 predictions from Koina,
+        /// and a precursor with no measured time is given a predicted one. Off by default because it is a call to a
+        /// third-party web service (Koina), as <see cref="UsePredictedSpectraForSpectralAngle"/> is. When Koina fails,
+        /// the spectra are still written, without times, and results.txt says so.
+        /// </summary>
+        public bool WriteSpectralLibraryAsMsl { get; set; }
+        /// <summary>
         /// Opt in to filling missing spectral angles with Prosit-predicted spectra. Off by
         /// default because it is a call to a third-party web service (Koina) on every search:
         /// a search that would otherwise run offline should not start depending on someone

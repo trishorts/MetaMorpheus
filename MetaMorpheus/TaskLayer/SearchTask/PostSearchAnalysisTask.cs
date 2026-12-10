@@ -1983,7 +1983,7 @@ namespace TaskLayer
         }
 
         //for those spectra matching the same peptide/protein with same charge, save the one with highest score
-        private void SpectralLibraryGeneration()
+        internal void SpectralLibraryGeneration()
         {
             try
             {
@@ -1995,6 +1995,13 @@ namespace TaskLayer
                     // a library spectrum is named by its full sequence: a match with none (two or more sites or forms) has no spectrum
                     includeAmbiguousMods: false,
                     includeHighQValuePsms: false);
+
+                // Written as .msl, with its retention times on the iRT scale, when asked (PostSearchAnalysisTaskMsl.cs)
+                if (Parameters.SearchParameters.WriteSpectralLibraryAsMsl)
+                {
+                    WriteNewMslLibrary(peptidesForSpectralLibrary.ToList());
+                    return;
+                }
 
                 //group psms by peptide and charge, the psms having same sequence and same charge will be in the same group
                 //a psm whose candidates differ in mass has no one precursor m/z to store (see SpectralMatch.ToLibrarySpectrum)
