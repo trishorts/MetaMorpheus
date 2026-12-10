@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Omics;
 using Omics.SpectralMatch;
+using Omics.SpectrumMatch;
 using System;
 using Omics.Digestion;
 using System.Buffers;
@@ -238,6 +239,20 @@ namespace EngineLayer
             }
         }
 
+        /// <summary>
+        /// This match as a spectral library entry: its full sequence, the scan's charge, its matched fragment ions and
+        /// retention time, and the theoretical precursor m/z of the form it identified (that form's monoisotopic mass at
+        /// the scan's charge). It is not the m/z the scan measured. When the instrument takes a 13C peak for the
+        /// monoisotopic peak, a mass-difference notch still accepts the match, and the measured m/z is then about
+        /// 1.003 Da / z high; a library search would look for the precursor there.
+        /// Null when the match's candidates differ in mass: it then names no one form, so it has no precursor m/z.
+        /// </summary>
+        public LibrarySpectrum ToLibrarySpectrum() =>
+            BioPolymerWithSetModsMonoisotopicMass is { } monoisotopicMass
+                ? new LibrarySpectrum(FullSequence, monoisotopicMass.ToMz(ScanPrecursorCharge), ScanPrecursorCharge,
+                    MatchedFragmentIons, ScanRetentionTime, IsDecoy)
+                : null;
+
         #region GPTMD
 
         /// <summary>
@@ -270,6 +285,14 @@ namespace EngineLayer
         /// Array order matches the reporter ion order defined by the mass tag modification.
         /// </summary>
         public double[]? IsobaricMassTagReporterIonIntensities { get; private set; }
+
+        /// <summary>
+        /// The same hypotheses as <see cref="BestMatchingBioPolymersWithSetMods"/>, in the order they were added and
+        /// without the sort that property performs on every enumeration. Only for callers whose result does not depend
+        /// on the order, such as counting targets and decoys per notch, or asking whether any hypothesis comes from a
+        /// given protein.
+        /// </summary>
+        public IReadOnlyList<SpectralMatchHypothesis> HypothesesInAddedOrder => _BestMatchingBioPolymersWithSetMods;
 
         public IEnumerable<SpectralMatchHypothesis> BestMatchingBioPolymersWithSetMods
         {
@@ -344,7 +367,10 @@ namespace EngineLayer
             Notch = PsmTsvWriter.Resolve(bestMatches.Select(b => b.Notch)).ResolvedValue;
             if (Notch == null) // notch ambiguous resolve q-value notch fields if possible. 
             {
-                if (bestMatches.First().QValueNotch != null) // Psm Level FDR has run
+                // Only when PSM-level FDR has given every hypothesis its notch values. In ParallelSearch a transient search
+                // can add a tied hypothesis at another notch to a baseline PSM after FDR has run; that hypothesis has none,
+                // and the PSM's FDR then comes from the baseline alignment (BaselineFdr) instead.
+                if (bestMatches.All(p => p.QValueNotch.HasValue && p.CumulativeTargetNotch.HasValue && p.CumulativeDecoyNotch.HasValue))
                 {
                     var qNotch = PsmTsvWriter.Resolve(bestMatches.Select(p => p.QValueNotch!.Value)).ResolvedValue;
                     if (qNotch != null) // Q-value notches are identical even if the notches are not
@@ -355,7 +381,8 @@ namespace EngineLayer
                     }
                 }
 
-                if (bestMatches.First().PeptideQValueNotch != null) // Peptide Level FDR has run
+                // Peptide-level FDR has run on every hypothesis (see above)
+                if (bestMatches.All(p => p.PeptideQValueNotch.HasValue && p.PeptideCumulativeTargetNotch.HasValue && p.PeptideCumulativeDecoyNotch.HasValue))
                 {
                     var pepQNotch = PsmTsvWriter.Resolve(bestMatches.Select(p => p.PeptideQValueNotch!.Value)).ResolvedValue;
                     if (pepQNotch != null) // Q-value notches are identical even if the notches are not
@@ -399,6 +426,11 @@ namespace EngineLayer
                 MatchedFragmentIons = bestMatches.First().MatchedIons;
         }
 
+        /// <summary>
+        /// Replaces the match's PSM-level FDR values. The record of whether its PEP was trained
+        /// (<see cref="FdrInfo.PepTrained"/>) is kept: it belongs to the FDR pass that computed the PEPs, not to these
+        /// q-values, which a caller recomputes (the crosslink search counts its own) from the same PEPs.
+        /// </summary>
         public void SetFdrValues(double cumulativeTarget, double cumulativeDecoy, double qValue, double cumulativeTargetNotch, double cumulativeDecoyNotch, double qValueNotch, double pep, double pepQValue)
         {
             FdrInfo = new FdrInfo
@@ -410,7 +442,8 @@ namespace EngineLayer
                 CumulativeDecoyNotch = cumulativeDecoyNotch,
                 QValueNotch = qValueNotch,
                 PEP = pep,
-                PEP_QValue = pepQValue
+                PEP_QValue = pepQValue,
+                PepTrained = FdrInfo?.PepTrained ?? false
             };
         }
 
@@ -433,9 +466,14 @@ namespace EngineLayer
             return string.Join("\t", DataDictionary(this, ModstoWritePruned, writePeptideLevelFdr, includeOneOverK0Column, includeCollisionalEnergyColumn, includeMostAbundantColumn).Values.Select(v => v?.Trim() ?? string.Empty));
         }
 
+        /// <summary>At least the number of columns a row has (about 60).</summary>
+        internal const int DataDictionaryCapacity = 64;
+
         public static Dictionary<string, string> DataDictionary(SpectralMatch psm, IReadOnlyDictionary<string, int> ModsToWritePruned, bool writePeptideLevelFdr = false, bool includeOneOverK0Column = false, bool includeCollisionalEnergyColumn = false, bool includeMostAbundantColumn = false)
         {
-            Dictionary<string, string> s = new Dictionary<string, string>();
+            // sized for every column, so the dictionary is not grown four times per row; it is never removed from, so it
+            // still lists the columns in the order they are added
+            Dictionary<string, string> s = new Dictionary<string, string>(DataDictionaryCapacity);
             PsmTsvWriter.AddBasicMatchData(s, psm, includeOneOverK0Column, includeCollisionalEnergyColumn);
             PsmTsvWriter.AddPeptideSequenceData(s, psm, ModsToWritePruned, includeMostAbundantColumn);
             PsmTsvWriter.AddMatchedIonsData(s, psm?.MatchedFragmentIons);

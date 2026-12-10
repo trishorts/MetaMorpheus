@@ -133,10 +133,17 @@ namespace EngineLayer
         #region MetaMorpheus-Specific Properties
 
         /// <summary>
-        /// The minimum Posterior Error Probability (PEP) among all PSMs in <see cref="AllPsmsBelowOnePercentFDR"/>.
-        /// Lower values indicate higher confidence. Populated during protein FDR and used for PEP-based ranking.
+        /// The minimum Posterior Error Probability (PEP) over the peptides of the PSMs in <see cref="AllPsmsBelowOnePercentFDR"/>,
+        /// each peptide's PEP being its best-scoring match's, the match PEP trains on.
+        /// Lower values indicate higher confidence. Populated during protein FDR.
         /// </summary>
         public double BestPeptidePEP { get; set; }
+
+        /// <summary>
+        /// The lowest peptide-level PEP q-value over the same peptides, each read off the same match. Populated during
+        /// protein FDR; under the PEP q-value filter the groups are ranked by it.
+        /// </summary>
+        public double BestPeptidePepQValue { get; set; }
 
         /// <summary>
         /// True when FlashLFQ returned results for this run. Gates the IntensityOccupancy columns in both
@@ -442,11 +449,9 @@ namespace EngineLayer
             sb.Append("" + AllPsmsBelowOnePercentFDR.Count);
             sb.Append("\t");
 
-            // decoy / contaminant / target, with entrapment written ET or ED. Entrapment is read from the
-            // members, not IsEntrapment: mzLib's MergeWith keeps the surviving group's flags, so a real
-            // protein merged with its entrapment partner would otherwise read T here and ET in the per-file
-            // tables, which rebuild the group through the constructor.
-            sb.Append(DecoyContaminantTargetLabel.For(IsDecoy, IsContaminant, Proteins.Any(p => p.IsEntrapment)));
+            // decoy / contaminant / target, with entrapment written ET or ED. Each flag is true when any
+            // member is, and MergeWith recomputes all three from the merged members (mzLib 1.0.597, #1526).
+            sb.Append(DecoyContaminantTargetLabel.For(IsDecoy, IsContaminant, IsEntrapment));
             sb.Append("\t");
 
             // cumulative target
