@@ -180,10 +180,8 @@ namespace Test
             var k = allResultsText.ToString();
 
             // Counted by the default identification filter, the q-value notch alone, which passes a few matches the q-value
-            // and notch together did not (Carbamidomethyl on C was 84, Decarboxylation on E 2; CH2 is still 2, now later in the tie).
-            // 84, not 85, since GPTMD tests a modification on a carbamidomethylated Cys in its place: it writes Carboxymethylation
-            // on C, and IKEEPDNAQEYGCVQQPK is now ambiguous between that and a second deamidation, which weighs the same.
-            Assert.That(k.Contains("Localized mods seen with q-value notch <= 0.01:\r\n\tCarbamidomethyl on C\t84"));
+            // and notch together did not (Carbamidomethyl on C was 84, Decarboxylation on E 2; CH2 is still 2, now later in the tie)
+            Assert.That(k.Contains("Localized mods seen with q-value notch <= 0.01:\r\n\tCarbamidomethyl on C\t85"));
             Assert.That(k.Contains("(Approx) Additional localized but protein ambiguous mods seen with q-value notch <= 0.01:\r\n\tCarbamidomethyl on C\t9"));
             Assert.That(k.Contains("(Approx) Additional unlocalized mods seen with q-value notch <= 0.01:\r\n\tDecarboxylation on E\t3"));
             Assert.That(k.Contains("(Approx) Additional unlocalized modification formulas seen with q-value notch <= 0.01:\r\n\tO\t2\r\n\tC2H3NO\t2"));

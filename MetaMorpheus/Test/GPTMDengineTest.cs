@@ -1195,16 +1195,17 @@ namespace Test
         /// The search puts one modification at a position, so a GPTMD modification where a fixed one sits replaces it
         /// (mzLib's DigestionProduct.AppendFixedModificationsToVariable), and GPTMD tests and scores that same peptide.
         /// A real dehydroalanine on a carbamidomethylated Cys (-91.009) and a real acetyl-lysine under TMT are written,
-        /// scored at the mass the search will test; the same shift stacked on the fixed one is not; Ammonia loss on C,
-        /// which the search puts on the N-terminus beside carbamidomethyl, still is. Asked for by aging (S130).
+        /// scored at the mass the search will test; the same shift stacked on the fixed one is not; Ammonia loss on C and
+        /// Amidation, which the search puts on a terminus beside the fixed one, still are. Asked for by aging (S130).
         /// </summary>
         [Test]
-        [TestCase("AGLVCDEFK", "Carbamidomethyl on C", "Dehydroalanine on C", true, 5, TestName = "GptmdOnAFixedResidue_RealDehydroalanineIsWritten")]
-        [TestCase("AGLVCDEFK", "Carbamidomethyl on C", "Dehydroalanine on C", false, 0, TestName = "GptmdOnAFixedResidue_DehydroalanineStackedOnCarbamidomethylIsNot")]
-        [TestCase("CAGLVDEFK", "Carbamidomethyl on C", "Ammonia loss on C", false, 1, TestName = "GptmdOnAFixedResidue_AmmoniaLossBesideCarbamidomethylIsStillWritten")]
-        [TestCase("AGLVKDEFR", "TMT6plex on K", "Acetylation on K", true, 5, TestName = "GptmdOnAFixedResidue_RealAcetylLysineUnderTmtIsWritten")]
-        [TestCase("AGLVKDEFR", "TMT6plex on K", "Acetylation on K", false, 0, TestName = "GptmdOnAFixedResidue_AcetylStackedOnTmtIsNot")]
-        public static void GptmdTestsThePeptideTheSearchWillBuild(string sequence, string fixedId, string gptmdId, bool spectrumReplacesFixed, int expectedSite)
+        [TestCase("AGLVCDEFK", "Carbamidomethyl on C", "Dehydroalanine on C", true, 5, true, TestName = "GptmdOnAFixedResidue_RealDehydroalanineIsWritten")]
+        [TestCase("AGLVCDEFK", "Carbamidomethyl on C", "Dehydroalanine on C", false, 5, false, TestName = "GptmdOnAFixedResidue_DehydroalanineStackedOnCarbamidomethylIsNot")]
+        [TestCase("CAGLVDEFK", "Carbamidomethyl on C", "Ammonia loss on C", false, 1, true, TestName = "GptmdOnAFixedResidue_AmmoniaLossBesideCarbamidomethylIsStillWritten")]
+        [TestCase("AGLVKDEFR", "TMT6plex on K", "Acetylation on K", true, 5, true, TestName = "GptmdOnAFixedResidue_RealAcetylLysineUnderTmtIsWritten")]
+        [TestCase("AGLVKDEFR", "TMT6plex on K", "Acetylation on K", false, 5, false, TestName = "GptmdOnAFixedResidue_AcetylStackedOnTmtIsNot")]
+        [TestCase("AGLVDEFK", "TMT6plex on K", "Amidation on X", false, 8, true, TestName = "GptmdOnAFixedResidue_AmidationBesideTmtIsStillWritten")]
+        public static void GptmdTestsThePeptideTheSearchWillBuild(string sequence, string fixedId, string gptmdId, bool spectrumReplacesFixed, int site, bool written)
         {
             Modification fixedMod = GlobalVariables.AllModsKnown.Where(m => m.IdWithMotif == fixedId).OrderBy(m => m.ModificationType == "Common Fixed" ? 0 : 1).First();
             Modification gptmdMod = GlobalVariables.AllModsKnown.First(m => m.IdWithMotif == gptmdId && m.ModificationType != "Common Fixed");
@@ -1216,7 +1217,7 @@ namespace Test
             // the spectrum: the peptide the search builds with the GPTMD modification, or that shift stacked on the fixed one
             IBioPolymerWithSetMods truth = spectrumReplacesFixed
                 ? forms.Single(p => p.AllModsOneIsNterminus.Values.Contains(gptmdMod))
-                : identified.Localize(sequence.IndexOf(gptmdMod.Target.ToString()), gptmdMod.MonoisotopicMass.Value);
+                : identified.Localize(site - 1, gptmdMod.MonoisotopicMass.Value);
 
             var products = new List<Product>();
             truth.Fragment(DissociationType.HCD, FragmentationTerminus.Both, products);
@@ -1233,9 +1234,9 @@ namespace Test
                 new Dictionary<string, Tolerance> { { "filepath", new PpmTolerance(10) } }, commonParameters, null, new List<string>(), null,
                 new List<IGptmdFilter> { recording }, false, new List<Modification> { fixedMod }).Run();
 
-            int[] written = result.Mods.TryGetValue("accession", out var sites) ? sites.Select(site => site.Item1).ToArray() : Array.Empty<int>();
-            Assert.That(written, Is.EqualTo(expectedSite == 0 ? Array.Empty<int>() : new[] { expectedSite }));
-            if (expectedSite != 0)
+            int[] sites = result.Mods.TryGetValue("accession", out var mods) ? mods.Select(m => m.Item1).ToArray() : Array.Empty<int>();
+            Assert.That(sites, Is.EqualTo(written ? new[] { site } : Array.Empty<int>()));
+            if (written)
                 Assert.That(recording.CandidateMasses, Has.Some.EqualTo(truth.MonoisotopicMass).Within(1e-6), "scored as the peptide the search will build");
         }
 
