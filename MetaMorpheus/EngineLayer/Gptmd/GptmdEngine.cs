@@ -137,12 +137,12 @@ namespace EngineLayer.Gptmd
                         // confused with a whole-isotopologue apex misprediction: both land in the same residual
                         // and cannot be separated after the fact.
                         var possibleModifications = GetPossibleMods(psm, GptmdModifications, Combos,
-                            FilePathToPrecursorMassTolerance[fileName], pepWithSetMods, CommonParameters);
+                            FilePathToPrecursorMassTolerance[fileName], pepWithSetMods, CommonParameters, FixedModifications);
 
                         double bestScore = 0;
                         CleavageBlockingPolicy? cleavageBlocking = null; // built on first use, once per peptide
 
-                        foreach (var mod in possibleModifications)
+                        foreach (var (mod, replaces) in possibleModifications)
                         {
                             if (!mod.MonoisotopicMass.HasValue)
                                 continue;
@@ -156,8 +156,12 @@ namespace EngineLayer.Gptmd
                                     && (cleavageBlocking ??= CleavageBlockingFor(pepWithSetMods, GptmdModifications)).Blocks(mod, indexInProtein)
                                     && !CleavageBlockingModifications.MayFormAfterDigestion(mod))
                                     continue;
+                                // Where the search would put this modification in place of a fixed one, only that
+                                // replacement is tried, and it is scored as the peptide the search will build.
+                                if (!Equals(FixedModificationReplacedBy(mod, pepWithSetMods, pepSeqIndex), replaces))
+                                    continue;
 
-                                var newPep = pepWithSetMods.Localize(pepSeqIndex, mod.MonoisotopicMass.Value);
+                                var newPep = pepWithSetMods.Localize(pepSeqIndex, mod.MonoisotopicMass.Value - (replaces?.MonoisotopicMass ?? 0));
                                 double score = ScoreCandidate(newPep, dissociationType, ms2ScanWithSpecificMass.Value, peptideTheorProducts, out var matchedIons);
 
                                 int modSiteInPeptideResidue = pepSeqIndex + 1;
@@ -322,6 +326,24 @@ namespace EngineLayer.Gptmd
         {
             return peptide.Parent.OneBasedPossibleLocalizedModifications.TryGetValue(peptide.OneBasedStartResidue + zeroBasedResidue, out var modsHere)
                 && modsHere.Contains(mod);
+        }
+
+        /// <summary>
+        /// The fixed modification the search would give up for this one at this residue, or null. The search puts one
+        /// modification at a position, and a fixed one only where nothing else is (mzLib's
+        /// DigestionProduct.AppendFixedModificationsToVariable): a GPTMD site on a carbamidomethylated Cys replaces the
+        /// carbamidomethyl, while a peptide N-terminal one sits beside it.
+        /// </summary>
+        private Modification FixedModificationReplacedBy(Modification mod, IBioPolymerWithSetMods peptide, int zeroBasedResidue)
+        {
+            int position = mod.LocationRestriction switch
+            {
+                // the terminal spellings mzLib's DigestionProduct places on the terminus
+                "5'-terminal." or "Oligo 5'-terminal." or "N-terminal." or "Peptide N-terminal." when zeroBasedResidue == 0 => 1,
+                "3'-terminal." or "Oligo 3'-terminal." or "C-terminal." or "Peptide C-terminal." when zeroBasedResidue == peptide.Length - 1 => peptide.Length + 2,
+                _ => zeroBasedResidue + 2
+            };
+            return peptide.AllModsOneIsNterminus.TryGetValue(position, out var there) && FixedModifications.Contains(there) ? there : null;
         }
 
         /// <summary>
@@ -508,23 +530,32 @@ namespace EngineLayer.Gptmd
         /// <paramref name="candidateMassOffset"/> accumulates the shift already committed to by an enclosing
         /// combo, replacing the old "subtract it from the target mass" recursion — equivalent arithmetic,
         /// but it keeps the OBSERVED mass untouched so the apex test always sees what was really measured.
+        /// <para>
+        /// Each modification comes with the fixed modification it replaces, or null when it adds to the peptide: the
+        /// search puts a GPTMD modification in place of a fixed one at the same position, so that peptide weighs the
+        /// modification minus the fixed one (a dehydroalanine on a carbamidomethylated Cys, -91.009).
+        /// </para>
         /// </summary>
-        private static IEnumerable<Modification> GetPossibleMods(SpectralMatch psm, IEnumerable<Modification> allMods, IEnumerable<Tuple<double, double>> combos, Tolerance precursorTolerance, IBioPolymerWithSetMods peptideWithSetModifications, CommonParameters commonParameters, double candidateMassOffset = 0)
+        private static IEnumerable<(Modification Mod, Modification Replaces)> GetPossibleMods(SpectralMatch psm, IEnumerable<Modification> allMods, IEnumerable<Tuple<double, double>> combos, Tolerance precursorTolerance, IBioPolymerWithSetMods peptideWithSetModifications, CommonParameters commonParameters, List<Modification> fixedModifications, double candidateMassOffset = 0)
         {
             double peptideMass = peptideWithSetModifications.MonoisotopicMass + candidateMassOffset;
+            var fixedOnPeptide = peptideWithSetModifications.AllModsOneIsNterminus.Values.Where(fixedModifications.Contains).Distinct().ToList();
 
             foreach (var Mod in allMods.Where(b => b.ValidModification == true))
             {
                 //TODO: not necessarily here. I think we're creating ambiguity. If we're going to add a gptmd mod to a peptide that already has that mod, then we need info
                 // to suggest that it is at a postion other than that in the database. could be presence of frag for unmodified or presence of frag with modified at alternative location.
                 if (psm.MatchesCandidateMass(peptideMass + (double)Mod.MonoisotopicMass, precursorTolerance, commonParameters))
-                    yield return Mod;
+                    yield return (Mod, null);
                 foreach (var modOnPsm in peptideWithSetModifications.AllModsOneIsNterminus.Values.Where(b => b.ValidModification == true))
                     if (modOnPsm.Target.Equals(Mod.Target))
                     {
                         if (psm.MatchesCandidateMass(peptideMass + (double)Mod.MonoisotopicMass - (double)modOnPsm.MonoisotopicMass, precursorTolerance, commonParameters))
-                            yield return Mod;
+                            yield return (Mod, null);
                     }
+                foreach (var fixedMod in fixedOnPeptide)
+                    if (!Mod.Equals(fixedMod) && psm.MatchesCandidateMass(peptideMass + (double)Mod.MonoisotopicMass - (double)fixedMod.MonoisotopicMass, precursorTolerance, commonParameters))
+                        yield return (Mod, fixedMod);
             }
 
             foreach (var combo in combos)
@@ -534,7 +565,7 @@ namespace EngineLayer.Gptmd
                 var combined = m1 + m2;
                 if (psm.MatchesCandidateMass(peptideMass + combined, precursorTolerance, commonParameters))
                 {
-                    foreach (var mod in GetPossibleMods(psm, allMods, combos, precursorTolerance, peptideWithSetModifications, commonParameters, candidateMassOffset + m1))
+                    foreach (var mod in GetPossibleMods(psm, allMods, combos, precursorTolerance, peptideWithSetModifications, commonParameters, fixedModifications, candidateMassOffset + m1))
                         yield return mod;
                 }
             }
