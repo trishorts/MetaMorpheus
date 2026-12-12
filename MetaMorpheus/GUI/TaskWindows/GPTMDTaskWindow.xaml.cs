@@ -288,7 +288,7 @@ namespace MetaMorpheusGUI
             FilterOptions.Add(new GptmdFilterViewModel(
                 new DualDirectionalIonCoverageFilter(),
                 "Dual Directional Ion Coverage",
-                "Requires the mod site to be covered by at least one N-terminal and one C-terminal ion. That is, ions from both directions must include the mod, even if not flanking it."
+                "Requires the mod site to be covered by at least one N-terminal and one C-terminal ion. That is, ions from both directions must include the mod, even if not flanking it. No N-terminal ion includes the peptide's last residue and no C-terminal ion its first, so there the peptide's end counts."
             ));
             FilterOptions.Add(new GptmdFilterViewModel(
                 new UniDirectionalIonCoverageFilter(),

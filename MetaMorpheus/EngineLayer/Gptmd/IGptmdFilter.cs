@@ -44,7 +44,8 @@ public sealed class ImprovedScoreFilter : IGptmdFilter
 
 /// <summary>
 /// Requires the mod site to be covered by at least one N-terminal and one C-terminal ion.
-/// That is, ions from both directions must include the mod, even if not flanking it.
+/// That is, ions from both directions must include the mod, even if not flanking it. No N-terminal ion
+/// includes the peptide's last residue and no C-terminal ion its first, so there the peptide's end counts.
 /// </summary>
 public sealed class DualDirectionalIonCoverageFilter : IGptmdFilter
 {
@@ -63,20 +64,18 @@ public sealed class DualDirectionalIonCoverageFilter : IGptmdFilter
 
         int site = peptideOneBasedModSite;
 
-        bool coveredFromNTerm = matchedIons.Any(m =>
+        // No N-terminal ion holds the last residue and no C-terminal ion the first, so the peptide's ends count
+        bool coveredFromNTerm = site == peptideLength || matchedIons.Any(m =>
            m.NeutralTheoreticalProduct.ProductType == ProductType.M ||
            (m.NeutralTheoreticalProduct.Terminus is FragmentationTerminus.N or FragmentationTerminus.FivePrime &&
             m.NeutralTheoreticalProduct.ResiduePosition >= site)
         );
 
-        bool coveredFromCTerm = matchedIons.Any(m =>
+        bool coveredFromCTerm = site == 1 || matchedIons.Any(m =>
            m.NeutralTheoreticalProduct.ProductType == ProductType.M ||
            (m.NeutralTheoreticalProduct.Terminus is FragmentationTerminus.C or FragmentationTerminus.ThreePrime &&
             m.NeutralTheoreticalProduct.ResiduePosition <= site)
         );
-
-        if (modAttemptingToAdd.LocationRestriction.Contains("terminal", StringComparison.InvariantCultureIgnoreCase))
-            return coveredFromCTerm || coveredFromNTerm;
 
         return coveredFromNTerm && coveredFromCTerm;
     }
