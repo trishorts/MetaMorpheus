@@ -1219,6 +1219,13 @@ namespace Test
         ///           impossible residue gets exactly the treatment S and T get from each other.
         ///   Pooled  every candidate site, real or decoy, in one graph.
         /// Panel "-" has no decoys. Its OPair rows are what the real search output is validated against.
+        /// <para>
+        /// Two further signals per site, both over every placement of every composition at the mass:
+        ///   SiteMargins   best score of a placement using the site minus the best score of one that does not,
+        ///                 in matched ions (each ion also adds its share of the ion current). "inf" when no
+        ///                 placement can avoid the site, so nothing was decided.
+        ///   SiteProbsP10  the pooled posterior at a random-match probability of 0.1.
+        /// </para>
         /// </summary>
         [Test]
         [Explicit("Measurement harness. Requires the PXD017646 raw files locally.")]
@@ -1240,7 +1247,7 @@ namespace Test
                 s.TheScan.MassSpectrum.Size * tolerance.GetRange(1000).Width / s.TheScan.MassSpectrum.Range.Width;
 
             var originalGlycans = GlycanBox.GlobalOGlycans;
-            var rows = new List<string> { "Run,ScanType,Peptide,ChildScan,ParentScan,Rule,Panel,SerSites,ThrSites,DecoySites,GlycanCount,EngineP,EngineN,GraphScore,SiteProbs" };
+            var rows = new List<string> { "Run,ScanType,Peptide,ChildScan,ParentScan,Rule,Panel,SerSites,ThrSites,DecoySites,GlycanCount,EngineP,EngineN,GraphScore,SiteProbs,SiteMargins,SiteProbsP10" };
             int noScan = 0, noBox = 0;
             try
             {
@@ -1293,6 +1300,44 @@ namespace Test
                         int engineN = parent.ChildScans.Count * products.Where(p => p.ProductType == ProductType.c || p.ProductType == ProductType.zDot)
                             .Select(p => Math.Round(p.NeutralMass, 4)).Distinct().Count();
 
+                        // Evidence for each site over every placement, shared by both rules' rows.
+                        var evidence = new Dictionary<string, (string Margins, string ProbsP10)>();
+                        foreach (var panel in panels)
+                        {
+                            var pooledPos = GlycoSpectralMatch.GetPossibleModSites(peptide, new[] { "S", "T" });
+                            var pooledDecoys = GlycoSpectralMatch.AddDecoyModSites(pooledPos, peptide, panel.Residues, decoyLabel);
+                            if (panel.Name != "-" && pooledDecoys.Count == 0) continue;
+                            foreach (int site in pooledPos.Keys.ToList()) pooledPos[site] = "S";
+
+                            var pooledGraphs = new List<LocalizationGraph>();
+                            foreach (var box in boxesAtMass.Where(b => b.ModIds.All(m => Label(m) == "S") && GraphCheck(pooledPos, b)))
+                            {
+                                var graph = new LocalizationGraph(pooledPos, box, box.ChildGlycanBoxes, -1);
+                                LocalizationGraph.LocalizeOGlycan(graph, child, tolerance, products);
+                                pooledGraphs.Add(graph);
+                            }
+                            if (pooledGraphs.Count == 0) continue;
+
+                            var all = pooledGraphs.SelectMany(g => LocalizationGraph.GetAllPaths_CalP(g, engineP, engineN))
+                                .Select(r => (r.Score, Sites: r.ModSitePairs.Select(p => p.SiteIndex).ToHashSet())).ToList();
+                            var margins = pooledPos.Keys.Select(site =>
+                            {
+                                var with = all.Where(r => r.Sites.Contains(site)).Select(r => r.Score).DefaultIfEmpty(double.NegativeInfinity).Max();
+                                var without = all.Where(r => !r.Sites.Contains(site)).Select(r => r.Score).DefaultIfEmpty(double.NegativeInfinity).Max();
+                                return $"{site - 1}:{(double.IsNegativeInfinity(without) ? "inf" : (with - without).ToString("F4"))}";
+                            });
+
+                            double pooledBest = pooledGraphs.Max(g => g.TotalScore);
+                            var p10Routes = pooledGraphs.Where(g => g.TotalScore >= pooledBest - 1e-8)
+                                .SelectMany(g => LocalizationGraph.GetAllPaths_CalP(g, 0.1, engineN)).ToList();
+                            LocalizationGraph.CalProbabilityForModSitePair(p10Routes);
+                            var p10 = p10Routes.SelectMany(r => r.ModSitePairs)
+                                .GroupBy(p => (p.SiteIndex, p.ModId)).Select(g => g.First())
+                                .GroupBy(p => p.SiteIndex).OrderBy(g => g.Key)
+                                .Select(g => $"{g.Key - 1}:{g.Sum(p => p.Probability):F4}");
+                            evidence[panel.Name] = (string.Join(" ", margins), string.Join(" ", p10));
+                        }
+
                         foreach (string rule in new[] { "OPair", "Pooled" })
                         {
                             foreach (var panel in panels)
@@ -1325,7 +1370,8 @@ namespace Test
 
                                 rows.Add(string.Join(",", key.Replace("StcEmix_35trig_", ""), child.TheScan.DissociationType, sequence, child.OneBasedScanNumber,
                                     parent.OneBasedScanNumber, rule, panel.Name, ser, thr, decoySites.Count, graphs[0].ModBox.NumberOfMods,
-                                    engineP.ToString("F5"), engineN, best.ToString("F4"), string.Join(" ", bySite)));
+                                    engineP.ToString("F5"), engineN, best.ToString("F4"), string.Join(" ", bySite),
+                                    evidence[panel.Name].Margins, evidence[panel.Name].ProbsP10));
                             }
                         }
                     }
