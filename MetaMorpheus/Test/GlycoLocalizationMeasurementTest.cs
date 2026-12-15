@@ -1207,6 +1207,142 @@ namespace Test
         }
 
         /// <summary>
+        /// Decoy glycosites under O-Pair's own rule and probability, to ask what its 0.75 cutoff is worth.
+        /// <para>
+        /// Differences from the earlier harnesses: the random-match probability sums the HCD parent and the
+        /// ETD child, as GlycoSearchEngine.CreateGsm does; a graph needs only a score above zero; and the
+        /// precursor matching the identification supplies the charge used when matching fragments.
+        /// </para>
+        /// Rules:
+        ///   OPair   S and T variants of a box are separate graphs and the best-scoring graph, or exact ties,
+        ///           supplies every probability. Decoy residues are a third variant, labelled "A", so an
+        ///           impossible residue gets exactly the treatment S and T get from each other.
+        ///   Pooled  every candidate site, real or decoy, in one graph.
+        /// Panel "-" has no decoys. Its OPair rows are what the real search output is validated against.
+        /// </summary>
+        [Test]
+        [Explicit("Measurement harness. Requires the PXD017646 raw files locally.")]
+        public static void Measure_DecoySites_AtOPairCutoff()
+        {
+            const string dataDirectory = @"E:\CodeReview\localization\data\raw";
+            const double protonMass = 1.00727646677;
+            const string decoyLabel = "A";
+            var panels = new (string Name, string[] Residues)[]
+            {
+                ("-", Array.Empty<string>()),
+                ("A", new[] { "A" }),
+                ("AGLV", new[] { "A", "G", "L", "V" }),
+                ("ALL15", new[] { "A", "D", "E", "F", "G", "H", "I", "K", "L", "M", "N", "P", "Q", "R", "V" }),
+            };
+            var commonParameters = new GlycoSearchTask().CommonParameters; // HCD with EThcD child scans, O-Pair's defaults
+            var tolerance = commonParameters.ProductMassTolerance;
+            double RandomMatch(Ms2ScanWithSpecificMass s) =>
+                s.TheScan.MassSpectrum.Size * tolerance.GetRange(1000).Width / s.TheScan.MassSpectrum.Range.Width;
+
+            var originalGlycans = GlycanBox.GlobalOGlycans;
+            var rows = new List<string> { "Run,ScanType,Peptide,ChildScan,ParentScan,Rule,Panel,SerSites,ThrSites,DecoySites,GlycanCount,EngineP,EngineN,GraphScore,SiteProbs" };
+            int noScan = 0, noBox = 0;
+            try
+            {
+                var decoyGlycans = originalGlycans.Where(g => g.Target.ToString() == "S")
+                    .Select(g => new Glycan(g.Struc, g.Mass, g.Kind, g.Ions, false, decoyLabel, g.Type));
+                GlycanBox.GlobalOGlycans = originalGlycans.Concat(decoyGlycans).ToArray();
+                var allBoxes = GlycanBox.BuildOGlycanBoxes(3).ToArray();
+                string Label(int modId) => GlycanBox.GlobalOGlycans[modId].Target.ToString();
+
+                foreach (string raw in Directory.GetFiles(dataDirectory, "*StcEmix_35trig_*.raw").OrderBy(p => p))
+                {
+                    string stem = Path.GetFileNameWithoutExtension(raw);
+                    string key = stem.Substring(stem.IndexOf("StcEmix_35trig_", StringComparison.Ordinal));
+                    string table = Path.Combine(dataDirectory, key + "_GlycoPSMs.txt");
+                    if (!File.Exists(table)) continue;
+
+                    var file = new MyFileManager(true).LoadFile(raw, commonParameters);
+                    var pairsByChild = MetaMorpheusTask.GetMs2Scans(file, raw, commonParameters)
+                        .SelectMany(parent => parent.ChildScans.Select(child => (Parent: parent, Child: child)))
+                        .ToLookup(p => p.Child.OneBasedScanNumber);
+
+                    var lines = File.ReadAllLines(table);
+                    var header = lines[0].Split('\t');
+                    int iSeq = Array.IndexOf(header, "Sequence"), iScan = Array.IndexOf(header, "ScanNumber");
+                    int iFrag = Array.IndexOf(header, "Fragmentation"), iCalcMH = Array.IndexOf(header, "calcMH");
+                    int iPepMass = Array.IndexOf(header, "PepMassNoMod");
+
+                    foreach (var f in lines.Skip(1).Select(l => l.Split('\t')).Where(f => f.Length > iFrag && f[iFrag].Contains("ETD", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        string sequence = f[iSeq].Trim();
+                        int ser = sequence.Count(c => c == 'S'), thr = sequence.Count(c => c == 'T');
+                        if (ser + thr < 2 || !sequence.All(char.IsLetter)) continue;
+                        double mass = double.Parse(f[iCalcMH]) - protonMass;
+                        double glycanMass = mass - double.Parse(f[iPepMass]);
+
+                        var pairs = pairsByChild[int.Parse(f[iScan])].OrderBy(p => Math.Abs(p.Parent.PrecursorMass - mass)).ToList();
+                        if (pairs.Count == 0) { noScan++; continue; }
+                        var (parent, child) = pairs[0];
+                        var boxesAtMass = allBoxes.Where(b => Math.Abs(b.Mass - glycanMass) < 0.02).ToList();
+                        if (boxesAtMass.Count == 0) { noBox++; continue; }
+
+                        var peptide = new Protein(sequence, "id")
+                            .Digest(new DigestionParams("top-down", minPeptideLength: 1), new List<Modification>(), new List<Modification>())
+                            .FirstOrDefault(p => p.BaseSequence == sequence);
+                        if (peptide == null) continue;
+                        var products = new List<Product>();
+                        peptide.Fragment(DissociationType.ETD, FragmentationTerminus.Both, products);
+
+                        double engineP = Math.Min(1, RandomMatch(parent) + parent.ChildScans.Sum(RandomMatch));
+                        int engineN = parent.ChildScans.Count * products.Where(p => p.ProductType == ProductType.c || p.ProductType == ProductType.zDot)
+                            .Select(p => Math.Round(p.NeutralMass, 4)).Distinct().Count();
+
+                        foreach (string rule in new[] { "OPair", "Pooled" })
+                        {
+                            foreach (var panel in panels)
+                            {
+                                var modPos = GlycoSpectralMatch.GetPossibleModSites(peptide, new[] { "S", "T" });
+                                var decoySites = GlycoSpectralMatch.AddDecoyModSites(modPos, peptide, panel.Residues, decoyLabel);
+                                if (panel.Name != "-" && decoySites.Count == 0) continue;
+                                if (rule == "Pooled")
+                                {
+                                    foreach (int site in modPos.Keys.ToList()) modPos[site] = "S";
+                                }
+
+                                var graphs = new List<LocalizationGraph>();
+                                foreach (var box in boxesAtMass.Where(b => GraphCheck(modPos, b) && (rule == "OPair" || b.ModIds.All(m => Label(m) == "S"))))
+                                {
+                                    var graph = new LocalizationGraph(modPos, box, box.ChildGlycanBoxes, -1);
+                                    LocalizationGraph.LocalizeOGlycan(graph, child, tolerance, products);
+                                    graphs.Add(graph);
+                                }
+                                double best = graphs.Count == 0 ? 0 : graphs.Max(g => g.TotalScore);
+                                if (best <= 0) continue;
+                                graphs = graphs.Where(g => g.TotalScore >= best - 1e-8).ToList();
+
+                                var routes = graphs.SelectMany(g => LocalizationGraph.GetAllPaths_CalP(g, engineP, engineN)).ToList();
+                                LocalizationGraph.CalProbabilityForModSitePair(routes);
+                                var bySite = routes.SelectMany(r => r.ModSitePairs)
+                                    .GroupBy(p => (p.SiteIndex, p.ModId)).Select(g => g.First())
+                                    .GroupBy(p => p.SiteIndex).OrderBy(g => g.Key)
+                                    .Select(g => $"{g.Key - 1}:{g.Sum(p => p.Probability):F4}");
+
+                                rows.Add(string.Join(",", key.Replace("StcEmix_35trig_", ""), child.TheScan.DissociationType, sequence, child.OneBasedScanNumber,
+                                    parent.OneBasedScanNumber, rule, panel.Name, ser, thr, decoySites.Count, graphs[0].ModBox.NumberOfMods,
+                                    engineP.ToString("F5"), engineN, best.ToString("F4"), string.Join(" ", bySite)));
+                            }
+                        }
+                    }
+                    TestContext.Progress.WriteLine($"{key}: {rows.Count - 1} rows so far");
+                }
+            }
+            finally
+            {
+                GlycanBox.GlobalOGlycans = originalGlycans;
+            }
+
+            string csv = Path.Combine(TestContext.CurrentContext.TestDirectory, "decoy_sites_at_opair_cutoff.csv");
+            File.WriteAllLines(csv, rows);
+            TestContext.WriteLine($"Wrote {rows.Count - 1} rows to {csv}; no parent/child pair: {noScan}; no glycan box at that mass: {noBox}");
+        }
+
+        /// <summary>
         /// Mirrors GlycoSearchEngine.GraphCheck: the peptide's candidate-site motifs must cover what the box
         /// requires. LocalizationGraph.LocalizeOGlycan dereferences its terminal node unguarded (line ~140),
         /// so it throws NullReferenceException if this is not checked first. The engine always checks; any
