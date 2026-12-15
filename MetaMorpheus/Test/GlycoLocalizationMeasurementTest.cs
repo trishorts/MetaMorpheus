@@ -1037,6 +1037,176 @@ namespace Test
         }
 
         /// <summary>
+        /// Re-runs the decoy-residue scan with Thr sites eligible, one row per (identification, decoy residue).
+        /// <para>
+        /// Every O-glycan is loaded twice, once targeting S and once targeting T, and
+        /// <see cref="LocalizationGraph.MotifCheck"/> only places a glycan on a residue matching its motif.
+        /// The earlier harnesses chose a box with <c>OGlycanBoxes.FirstOrDefault</c> by mass, which always
+        /// returns the all-Ser box, so no Thr could ever receive the glycan. The production engine is not
+        /// affected: FindOGlycan loops over every box at the precursor mass.
+        /// </para>
+        /// Modes change one thing at a time:
+        ///   SerOnly   the earlier site rule. Unlike M13-M16 it scores Lys/Arg peptides whole, so counts differ.
+        ///   AllSites  the same box, with S, T and decoy sites sharing one label so all are eligible.
+        ///   BestBox   as AllSites, but every composition at that mass competes and ties are pooled.
+        ///   OPair     the production rule: the S and T variants of a box compete and only the best-scoring
+        ///             graph (or exact ties) supplies the probabilities, with the engine's own p and n.
+        ///   OPairPool as OPair, but with S and T sites in one graph, so no candidate site is dropped.
+        /// Decoy residue "-" is the no-decoy control, for concordance with Byonic's own site assignments. The
+        /// two OPair modes are run only as that control.
+        /// </summary>
+        [Test]
+        [Explicit("Measurement harness. Requires the PXD017646 raw files and the MSV000083070 pilot search locally.")]
+        public static void Measure_DecoyResidueScan_ThrEligible_PerIdentification()
+        {
+            const string dataDirectory = @"E:\CodeReview\localization\data\raw";
+            const string urineRaw = dataDirectory + @"\MSV000083070_170919_11.raw";
+            const string urinePsms = @"E:\CodeReview\localization\results\MSV000083070_pilot\Task1GlycoSearchTask\oglyco.psmtsv";
+            const double protonMass = 1.00727646677;
+            string[] decoyResidues = { "-", "A", "D", "E", "F", "G", "H", "I", "K", "L", "M", "N", "P", "Q", "R", "V" };
+            var commonParameters = new CommonParameters(dissociationType: DissociationType.EThcD, trimMsMsPeaks: false);
+
+            // Dataset, run, raw path, and the (sequence, scan, glycan mass) identifications to localize.
+            var runs = new List<(string Dataset, string Run, string Raw, List<(string Sequence, int Scan, double GlycanMass)> Ids)>();
+
+            foreach (string raw in Directory.GetFiles(dataDirectory, "*StcEmix_35trig_*.raw").OrderBy(p => p))
+            {
+                string stem = Path.GetFileNameWithoutExtension(raw);
+                string key = stem.Substring(stem.IndexOf("StcEmix_35trig_", StringComparison.Ordinal));
+                string table = Path.Combine(dataDirectory, key + "_GlycoPSMs.txt");
+                if (!File.Exists(table)) continue;
+
+                var lines = File.ReadAllLines(table);
+                var header = lines[0].Split('\t');
+                int iSeq = Array.IndexOf(header, "Sequence"), iScan = Array.IndexOf(header, "ScanNumber");
+                int iFrag = Array.IndexOf(header, "Fragmentation"), iCalcMH = Array.IndexOf(header, "calcMH");
+                int iPepMass = Array.IndexOf(header, "PepMassNoMod");
+                var ids = lines.Skip(1).Select(l => l.Split('\t'))
+                    .Where(f => f.Length > iFrag && f[iFrag].Contains("ETD", StringComparison.OrdinalIgnoreCase))
+                    .Select(f => (f[iSeq].Trim(), int.Parse(f[iScan]), double.Parse(f[iCalcMH]) - protonMass - double.Parse(f[iPepMass])))
+                    .ToList();
+                runs.Add(("StcEmix", key.Replace("StcEmix_35trig_", ""), raw, ids));
+            }
+
+            if (File.Exists(urineRaw) && File.Exists(urinePsms))
+            {
+                var lines = File.ReadAllLines(urinePsms);
+                var header = lines[0].Split('\t');
+                int iSeq = Array.IndexOf(header, "Base Sequence"), iScan = Array.IndexOf(header, "Scan Number");
+                int iMass = Array.IndexOf(header, "GlycanMass"), iQ = Array.IndexOf(header, "QValue");
+                int iDecoy = Array.IndexOf(header, "Decoy/Contaminant/Target");
+                var ids = lines.Skip(1).Select(l => l.Split('\t'))
+                    .Where(f => f.Length > iMass && f[iDecoy].Trim() == "T" && double.Parse(f[iQ]) <= 0.01)
+                    .Select(f => (f[iSeq].Trim(), int.Parse(f[iScan]), double.Parse(f[iMass])))
+                    .ToList();
+                runs.Add(("Urine", "170919_11", urineRaw, ids));
+            }
+            if (runs.Count == 0) Assert.Ignore("No raw/identification pairs present locally.");
+
+            var rows = new List<string> { "Dataset,Run,ScanType,Peptide,Scan,Mode,DecoyResidue,GlycanCount,SerSites,ThrSites,EligibleTargets,DecoySites,WinnerIsDecoy,WinnerResidue,WinnerSite,WinnerProb,TiedSites,TiedDecoys,GraphScore,SiteProbs" };
+            var urineScanTypes = new List<string> { "Scan,ScanType,Peptide" };
+
+            foreach (var run in runs)
+            {
+                var file = new MyFileManager(true).LoadFile(run.Raw, commonParameters);
+                var scansByNumber = MetaMorpheusTask.GetMs2Scans(file, run.Raw, commonParameters)
+                    .GroupBy(p => p.OneBasedScanNumber).ToDictionary(g => g.Key, g => g.First());
+
+                foreach (var id in run.Ids)
+                {
+                    if (id.Sequence.Length == 0 || !id.Sequence.All(char.IsLetter)) continue;
+                    if (!scansByNumber.TryGetValue(id.Scan, out var scan)) continue;
+
+                    if (run.Dataset == "Urine") urineScanTypes.Add($"{id.Scan},{scan.TheScan.DissociationType},{id.Sequence}");
+
+                    var boxesAtMass = OGlycanBoxes.Where(p => Math.Abs(p.Mass - id.GlycanMass) < 0.02).ToList();
+                    if (boxesAtMass.Count == 0) continue;
+                    string label = GlycanBox.GlobalOGlycans[boxesAtMass[0].ModIds[0]].Target.ToString();
+                    // One motif variant per composition; the sites are relabelled to match it below.
+                    var singleMotifBoxes = boxesAtMass
+                        .Where(b => b.ModIds.All(m => GlycanBox.GlobalOGlycans[m].Target.ToString() == label)).ToList();
+
+                    // top-down, not trypsin: a tryptic digest returns the first piece of a peptide with an
+                    // internal K or R, and the earlier harnesses then scored that truncated piece.
+                    var peptide = new Protein(id.Sequence, "id")
+                        .Digest(new DigestionParams("top-down", minPeptideLength: 1), new List<Modification>(), new List<Modification>())
+                        .FirstOrDefault(p => p.BaseSequence == id.Sequence);
+                    if (peptide == null) continue;
+                    var products = new List<Product>();
+                    peptide.Fragment(DissociationType.ETD, FragmentationTerminus.Both, products);
+
+                    int ser = id.Sequence.Count(c => c == 'S'), thr = id.Sequence.Count(c => c == 'T');
+
+                    // GlycoSearchEngine.CreateGsm's random-match probability and trial count.
+                    var spectrum = scan.TheScan.MassSpectrum;
+                    double engineP = Math.Min(1, spectrum.Size * commonParameters.ProductMassTolerance.GetRange(1000).Width / spectrum.Range.Width);
+                    int engineN = products.Count(p => p.ProductType == ProductType.c || p.ProductType == ProductType.zDot);
+
+                    foreach (string mode in new[] { "SerOnly", "AllSites", "BestBox", "OPair", "OPairPool" })
+                    {
+                        int eligible = mode == "SerOnly" ? (label == "S" ? ser : thr) : ser + thr;
+                        if (eligible < 2) continue;
+                        bool production = mode.StartsWith("OPair", StringComparison.Ordinal);
+                        var boxes = mode switch
+                        {
+                            "OPair" => boxesAtMass,
+                            "BestBox" or "OPairPool" => singleMotifBoxes,
+                            _ => boxesAtMass.Take(1).ToList()
+                        };
+
+                        foreach (string residue in production ? new[] { "-" } : decoyResidues)
+                        {
+                            var modPos = GlycoSpectralMatch.GetPossibleModSites(peptide, new[] { "S", "T" });
+                            if (mode != "SerOnly" && mode != "OPair")
+                            {
+                                foreach (int site in modPos.Keys.ToList()) modPos[site] = label;
+                            }
+                            var decoySites = residue == "-" ? new HashSet<int>()
+                                : GlycoSpectralMatch.AddDecoyModSites(modPos, peptide, new[] { residue }, label);
+                            if (residue != "-" && decoySites.Count == 0) continue;
+
+                            var graphs = new List<LocalizationGraph>();
+                            foreach (var box in boxes.Where(b => GraphCheck(modPos, b)))
+                            {
+                                var childBoxes = GlycanBox.BuildChildOGlycanBoxes(box.NumberOfMods, box.ModIds).ToArray();
+                                var graph = new LocalizationGraph(modPos, box, childBoxes, -1);
+                                LocalizationGraph.LocalizeOGlycan(graph, scan, commonParameters.ProductMassTolerance, products);
+                                graphs.Add(graph);
+                            }
+                            if (graphs.Count == 0) continue;
+                            double best = graphs.Max(g => g.TotalScore);
+                            if (best < 2.0) continue;
+                            graphs = graphs.Where(g => g.TotalScore >= best - 1e-8).ToList();
+
+                            var routes = graphs.SelectMany(g => LocalizationGraph.GetAllPaths_CalP(g, production ? engineP : 0.1, production ? engineN : products.Count)).ToList();
+                            if (routes.Count == 0) continue;
+                            LocalizationGraph.CalProbabilityForModSitePair(routes);
+                            var bySite = routes.SelectMany(r => r.ModSitePairs)
+                                .GroupBy(p => (p.SiteIndex, p.ModId)).Select(g => g.First())
+                                .GroupBy(p => p.SiteIndex)
+                                .Select(g => (Site: g.Key, P: g.Sum(p => p.Probability)))
+                                .OrderByDescending(x => x.P).ToList();
+                            var winner = bySite[0];
+                            var tied = bySite.Where(x => x.P >= winner.P - 1e-9).ToList();
+
+                            rows.Add(string.Join(",", run.Dataset, run.Run, scan.TheScan.DissociationType, id.Sequence, id.Scan, mode, residue,
+                                graphs[0].ModBox.NumberOfMods, ser, thr, eligible, decoySites.Count, decoySites.Contains(winner.Site),
+                                id.Sequence[winner.Site - 2], winner.Site - 1, winner.P.ToString("F4"),
+                                tied.Count, tied.Count(x => decoySites.Contains(x.Site)), best.ToString("F3"),
+                                string.Join(" ", bySite.OrderBy(x => x.Site).Select(x => $"{x.Site - 1}:{x.P:F4}"))));
+                        }
+                    }
+                }
+                TestContext.Progress.WriteLine($"{run.Dataset} {run.Run}: {rows.Count - 1} rows so far");
+            }
+
+            string csv = Path.Combine(TestContext.CurrentContext.TestDirectory, "decoy_residue_scan_thr_eligible.csv");
+            File.WriteAllLines(csv, rows);
+            File.WriteAllLines(Path.Combine(TestContext.CurrentContext.TestDirectory, "urine_scan_types.csv"), urineScanTypes);
+            TestContext.WriteLine($"Wrote {rows.Count - 1} rows to {csv}");
+        }
+
+        /// <summary>
         /// Mirrors GlycoSearchEngine.GraphCheck: the peptide's candidate-site motifs must cover what the box
         /// requires. LocalizationGraph.LocalizeOGlycan dereferences its terminal node unguarded (line ~140),
         /// so it throws NullReferenceException if this is not checked first. The engine always checks; any
