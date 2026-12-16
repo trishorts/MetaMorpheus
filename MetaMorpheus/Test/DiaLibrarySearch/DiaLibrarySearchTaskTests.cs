@@ -618,6 +618,69 @@ public class DiaLibrarySearchTaskTests
     }
 
     /// <summary>
+    /// Given a protein database, the precursors and peptides are also written in the search task's own format, which mzLib's
+    /// psmtsv reader reads without a warning. The rows are the DIA tables' rows, with the same scores and q-values, and they
+    /// fill what those lack: the protein's name, gene, organism and the peptide's place in it, and the fragments seen at the
+    /// apex scan, whose mass errors are within the search's tolerance. The fragments also fill the protein groups' fragment
+    /// sequence coverage. With no database there are no proteins to list, so neither table is written.
+    /// </summary>
+    [Test]
+    public void GivenAProteinDatabaseTheTaskAlsoWritesTheSearchTasksTables()
+    {
+        // Enough noise that decoys find peaks and are scored, as in a real run
+        var (mzml, library, run) = WriteInputs("searchtables", noisePeaksPerScan: 1500, accessions: true);
+        string folder = Path.GetDirectoryName(mzml)!;
+        string fasta = WriteFasta(Path.Combine(folder, "proteins.fasta"), run.Library.Where(e => !e.IsDecoy));
+        string Search(string name, params string[] databases)
+        {
+            string output = Directory.CreateDirectory(Path.Combine(folder, name, "Task1")).FullName;
+            new DiaLibrarySearchTask().RunTask(output, databases.Select(d => new DbForTask(d, false)).ToList(), [mzml], "Task1");
+            return output;
+        }
+
+        string output = Search("output", library, fasta);
+
+        var precursors = SpectrumMatchTsvReader.ReadPsmTsv(Path.Combine(output, "AllDiaPrecursors.psmtsv"), out var warnings);
+        Assert.That(warnings, Is.Empty);
+        var precursorTable = new DiaPrecursorFile(Path.Combine(output, "AllDiaPrecursors.tsv"));
+        precursorTable.LoadResults();
+        Assert.That(precursorTable.Results.Count, Is.GreaterThan(50));
+        Assert.That(precursors.Select(r => (r.FullSequence, r.PrecursorCharge, r.DecoyContamTarget, r.Ms2ScanNumber, r.QValue, r.Score)),
+            Is.EquivalentTo(precursorTable.Results.Select(r => (r.FullSequence, r.PrecursorCharge, r.Label, r.ApexScanNumber, Math.Round(r.QValuePrecursorGlobal, 6), Math.Round(r.Score, 3)))));
+        Assert.That(precursors.Select(r => r.Score), Is.Ordered.Descending);
+
+        // The synthetic library's m/z are not its sequences' masses, so the precursor seen is held to the library's m/z
+        var libraryMz = precursorTable.Results.ToDictionary(r => (r.FullSequence, r.PrecursorCharge, r.Label), r => r.PrecursorMz);
+        foreach (var row in precursors.Where(r => r.DecoyContamTarget == "T"))
+        {
+            Assert.That(row.Name, Is.EqualTo("Synthetic protein"));
+            Assert.That(row.OrganismName, Is.EqualTo("Synthetic"));
+            Assert.That(row.GeneName, Does.Contain("G" + row.Accession));
+            Assert.That(row.StartAndEndResiduesInParentSequence, Is.EqualTo($"[1 to {row.BaseSeq.Length}]"));
+            Assert.That(row.MatchedIons, Is.Not.Empty);
+            Assert.That(row.PrecursorMz, Is.EqualTo(libraryMz[(row.FullSequence, row.PrecursorCharge, "T")]).Within(0.01), "within the MS1 tolerance");
+        }
+        var cells = File.ReadLines(Path.Combine(output, "AllDiaPrecursors.psmtsv")).Select(line => line.Split('\t')).ToList();
+        Assert.That(cells[0], Is.SupersetOf(EngineLayer.SpectralMatch.GetTabSeparatedHeader().Split('\t')), "the search task's columns");
+        int ppm = Array.IndexOf(cells[0], SpectrumMatchFromTsvHeader.MatchedIonMassDiffPpm);
+        var ionErrors = cells.Skip(1).SelectMany(row => Regex.Matches(row[ppm], @":(-?[\d.]+)").Select(m => double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture))).ToList();
+        Assert.That(ionErrors, Is.Not.Empty.And.All.InRange(-20.1, 20.1), "each ion's error is from its own mass");
+
+        var peptides = SpectrumMatchTsvReader.ReadPsmTsv(Path.Combine(output, "AllDiaPeptides.psmtsv"), out warnings);
+        Assert.That(warnings, Is.Empty);
+        var peptideTable = new DiaPeptideFile(Path.Combine(output, "AllDiaPeptides.tsv"));
+        peptideTable.LoadResults();
+        Assert.That(peptides.Select(r => (r.FullSequence, r.PrecursorCharge, r.DecoyContamTarget, r.QValue)),
+            Is.EquivalentTo(peptideTable.Results.Select(r => (r.FullSequence, r.PrecursorCharge, r.Label, Math.Round(r.QValuePeptideGlobal, 6)))));
+
+        var groups = File.ReadLines(Path.Combine(output, "AllDiaProteinGroups.tsv")).Select(line => line.Split('\t')).ToList();
+        int coverage = Array.IndexOf(groups[0], "Fragment Sequence Coverage");
+        Assert.That(groups.Skip(1).Count(row => row[coverage].Any(char.IsUpper)), Is.GreaterThan(groups.Count / 2));
+
+        Assert.That(Directory.GetFiles(Search("libraryOnly", library), "*.psmtsv"), Is.Empty);
+    }
+
+    /// <summary>
     /// With DoParsimony off the task infers no protein groups: it writes no AllDiaProteinGroups.tsv and no protein-group
     /// line in results.txt. The protein databases still load, so contaminants keep their C labels, and the precursor and
     /// peptide tables are the same as with it on.
@@ -1304,7 +1367,7 @@ public class DiaLibrarySearchTaskTests
 
     private static List<MslLibraryEntry> PredictFrom(IReadOnlyList<Protein> proteins, CannedProsit models, out PredictionClients.SpectralLibraryGeneration.MslLibraryBuildResult result,
         CommonParameters? commonParameters = null, DiaLibrarySearchTaskParameters? parameters = null) =>
-        DiaLibrarySearchTask.PredictLibraryEntries(proteins, commonParameters ?? new CommonParameters(), parameters ?? new DiaLibrarySearchTaskParameters(), [], [],
+        DiaLibrarySearchTask.PredictLibraryEntries(proteins, commonParameters ?? new CommonParameters(), parameters ?? new DiaLibrarySearchTaskParameters(), parameters?.LibraryDecoys ?? DiaLibraryDecoys.Permuted, [], [],
             models.Intensity, models.Irt, out result);
 
     /// <param name="onWarning">Called with each warning as it is given, while the action is still running.</param>
@@ -1455,6 +1518,353 @@ public class DiaLibrarySearchTaskTests
         Assert.That(models.Calls, Is.Zero);
     }
 
+    /// <summary>Writes a run as &lt;name&gt;.mzML in a folder of its own, with the settings file a user puts beside it when lines are given.</summary>
+    private static string WriteRun(string folder, string name, SyntheticDiaRun run, params string[] ownSettings)
+    {
+        string own = Directory.CreateDirectory(Path.Combine(folder, name)).FullName;
+        string mzml = Path.Combine(own, name + ".mzML");
+        File.Move(WriteRunMzml(own, run), mzml);
+        if (ownSettings.Length > 0)
+            File.WriteAllLines(Path.ChangeExtension(mzml, ".toml"), ownSettings);
+        return mzml;
+    }
+
+    /// <summary>Searches runs against one database, Koina answered by <paramref name="models"/>, and returns the output folder.</summary>
+    private static string SearchRuns(string folder, string name, CannedProsit models, string database, string[] runs, DiaLibrarySearchTaskParameters? parameters = null,
+        CommonParameters? commonParameters = null)
+    {
+        string output = Path.Combine(folder, name, "Task1");
+        Directory.CreateDirectory(output);
+        new DiaLibrarySearchTask(parameters ?? new DiaLibrarySearchTaskParameters())
+        {
+            PredictionModels = () => (models.Intensity, models.Irt), CommonParameters = commonParameters ?? new CommonParameters()
+        }.RunTask(output, [new DbForTask(database, false)], runs.ToList(), "Task1");
+        return output;
+    }
+
+    private static List<(string FullSequence, int Charge, bool IsDecoy)> Precursors(IEnumerable<MslLibraryEntry> entries) =>
+        entries.Select(e => (e.FullSequence, e.ChargeState, e.IsDecoy)).ToList();
+
+    private static List<MslLibraryEntry> EntriesOf(string output, string fileName)
+    {
+        using var library = MslLibrary.LoadIndexOnly(Path.Combine(output, fileName));
+        return Enumerable.Range(0, library.PrecursorCount).Select(i => library.GetEntry(i, includeFragments: false)!).ToList();
+    }
+
+    /// <summary>
+    /// Runs digested differently, each saying so in the toml beside it, are each searched against a library of their own
+    /// digestion. From one FASTA, a trypsin run and an elastase run get a library each. The trypsin run's rows are what it
+    /// gets searched alone, so neither its library nor its FDR sees the other digestion; the elastase run's peptides are
+    /// found; and protein groups are inferred once, from both digestions' peptides. The permuter refuses elastase|P, so that
+    /// library alone has reversed decoys, with a warning; a protein's decoys from the two libraries are still one protein's.
+    /// </summary>
+    [Test]
+    public void RunsDigestedDifferentlyEachGetTheirOwnPredictedLibrary()
+    {
+        string folder = Path.Combine(_directory, "twoproteases");
+        Directory.CreateDirectory(folder);
+        var proteins = Proteins(150);
+        string fasta = WriteProteins(folder, proteins);
+        var tryptic = PredictFrom(proteins, new CannedProsit(), out _);
+        var elastic = PredictFrom(proteins, new CannedProsit(), out _, new CommonParameters(digestionParams: new DigestionParams("elastase|P", maxMissedCleavages: 15)),
+            new DiaLibrarySearchTaskParameters { LibraryDecoys = DiaLibraryDecoys.Reversed });
+        string trypsinRun = WriteRun(folder, "trypsinRun", SyntheticDiaRun.Plant(tryptic, e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0, withMs1: true));
+        string elastaseRun = WriteRun(folder, "elastaseRun", SyntheticDiaRun.Plant(elastic, e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 40) == 1, withMs1: true),
+            "DigestionAgent = \"elastase|P\"", "MaxMissedCleavages = 15");
+
+        string both = "";
+        var warnings = WarningsOf(() => both = SearchRuns(folder, "both", new CannedProsit(), fasta, [trypsinRun, elastaseRun]));
+        string alone = SearchRuns(folder, "alone", new CannedProsit(), fasta, [trypsinRun]);
+
+        Assert.That(Directory.GetFiles(both, "*.msl").Select(Path.GetFileName), Is.EquivalentTo(new[] { "DiaPredictedLibrary_trypsin.msl", "DiaPredictedLibrary_elastase_P.msl" }));
+        Assert.That(Precursors(EntriesOf(both, "DiaPredictedLibrary_trypsin.msl")), Is.EquivalentTo(Precursors(tryptic)));
+        Assert.That(Precursors(EntriesOf(both, "DiaPredictedLibrary_elastase_P.msl")), Is.EquivalentTo(Precursors(elastic)));
+        Assert.That(Directory.GetFiles(alone, "*.msl").Select(Path.GetFileName), Is.EqualTo(new[] { DiaLibrarySearchTask.PredictedLibraryFileName }),
+            "runs that share a digestion share one library, under its usual name");
+        Assert.That(warnings, Has.Some.Contains("elastaseRun.mzML (elastase|P): No .msl library was given").And.Some.Contains("DiaPredictedLibrary_elastase_P.msl"));
+        var reversedWarnings = warnings.Where(w => w.Contains("Permuted decoys cannot be made")).ToList();
+        Assert.That(reversedWarnings, Has.Count.EqualTo(1));
+        Assert.That(reversedWarnings[0], Does.StartWith("elastaseRun.mzML (elastase|P): "));
+
+        string[] RowsOf(string output, string run) => File.ReadAllLines(Path.Combine(output, "AllDiaPrecursors.tsv")).Where(line => line.Contains(run)).ToArray();
+        Assert.That(RowsOf(both, "trypsinRun"), Is.Not.Empty.And.EqualTo(RowsOf(alone, "trypsinRun")));
+        var table = new DiaPrecursorFile(Path.Combine(both, "AllDiaPrecursors.tsv"));
+        table.LoadResults();
+        var trypticSequences = tryptic.Select(e => e.FullSequence).ToHashSet();
+        var elasticFound = table.Results.Where(r => r.FileName.Contains("elastaseRun") && r.Label == "T").Select(r => r.FullSequence).ToHashSet();
+        Assert.That(elasticFound, Is.SubsetOf(elastic.Where(e => !e.IsDecoy).Select(e => e.FullSequence)));
+        Assert.That(elasticFound.Count(s => !trypticSequences.Contains(s)), Is.GreaterThan(100), "peptides only elastase makes are found");
+
+        string[] groups = File.ReadAllLines(Path.Combine(both, "AllDiaProteinGroups.tsv"));
+        var trypticFound = table.Results.Where(r => r.FileName.Contains("trypsinRun") && r.Label == "T").Select(r => r.FullSequence).ToHashSet();
+        Assert.That(groups.Count(g => g.Split('\t', '|').Any(trypticFound.Contains) && g.Split('\t', '|').Any(s => elasticFound.Contains(s) && !trypticSequences.Contains(s))),
+            Is.GreaterThan(20), "one protein group holds its peptides from both digestions");
+
+        string results = File.ReadAllText(Path.Combine(both, "results.txt"));
+        Assert.That(results, Does.Contain("trypsinRun.mzML (trypsin): Library: DiaPredictedLibrary_trypsin.msl, predicted from the protein databases (150 proteins)"));
+        Assert.That(results, Does.Contain("elastaseRun.mzML (elastase|P): Library: DiaPredictedLibrary_elastase_P.msl, predicted from the protein databases (150 proteins)"));
+        Assert.That(Regex.Matches(results, @"(permuted|reversed) decoy precursors").Select(m => m.Groups[1].Value), Is.EqualTo(new[] { "permuted", "reversed" }));
+
+        // With no q-value cut-off, the groups written include the decoys'
+        string everyGroup = SearchRuns(folder, "everyGroup", new CannedProsit(), fasta, [trypsinRun, elastaseRun], commonParameters: new CommonParameters(filterThreshold: 1));
+        var decoyProteins = FileReader.ReadFile<ProteinGroupFromTsvFile>(Path.Combine(everyGroup, "AllDiaProteinGroups.tsv")).Results
+            .Where(g => g.DecoyContaminantTarget == "D").SelectMany(g => g.ProteinGroupName.Split('|')).ToList();
+        Assert.That(decoyProteins, Is.Not.Empty.And.Unique.And.All.Match(@"^DECOY_P\d{5}_f1$"), "one decoy protein per target protein, whichever library its decoys are in");
+    }
+
+    /// <summary>
+    /// Every protease mzLib ships, and custom ones of each kind the permuter cannot serve, gives a library with about a decoy
+    /// per target: permuted where that can be done, reversed where it cannot. The custom elastase is the quiet case: it has no
+    /// rule the permuter refuses, but it cleaves at so many residues that permuting leaves most peptides without a decoy.
+    /// </summary>
+    [Test]
+    public void AnyProteaseGetsALibraryWithADecoyForAboutEveryTarget()
+    {
+        (string Name, string Motif, string Specificity)[] customs =
+        [
+            ("testElastaseWithoutRule", "I|,S|,L|,V|,N|,T|,K|,A|,G|,Y|,Q|,R|,F|,D|", "full"), ("testDibasic", "KR|,RR|", "full"),
+            ("testNotBeforeD", "K[D]|,R[D]|", "full"), ("testSemi", "K|,R|", "semi"),
+        ];
+        string file = Path.Combine(_directory, "customProteases.tsv");
+        File.WriteAllLines(file, customs.Select(c => $"{c.Name}\t{c.Motif}\t{c.Specificity}\t\t\t").Prepend("Name\tMotif\tSpecificity\tPSI-MS Accession\tPSI-MS Name\tCleavage Modification"));
+        var random = new Random(3);
+        var proteins = Enumerable.Range(0, 40).Select(i => new Protein("M" + new string(Enumerable.Range(0, 300).Select(_ => "ACDEFGHIKLMNPQRSTVWY"[random.Next(20)]).ToArray()), $"P{i:D5}")).ToList();
+        var reversed = new List<string>();
+        try
+        {
+            ProteaseDictionary.LoadAndMergeCustomProteases(file);
+            foreach (var protease in ProteaseDictionary.Dictionary.Values.ToList())
+            {
+                // Whole proteins and seeds are refused instead: AFileWhoseLibraryCannotBePredictedIsRefusedBeforeKoinaIsAsked
+                if (protease.Name is "top-down" or "peptidomics" or "singleN" or "singleC")
+                    continue;
+                // A protease that cleaves at most residues needs missed cleavages to give a peptide of 7 at all
+                var digestion = new DigestionParams(protease.Name, maxMissedCleavages: 8, minPeptideLength: 7, maxPeptideLength: 12);
+                var decoys = DiaLibrarySearchTask.CannotPermute(proteins, digestion) is null ? DiaLibraryDecoys.Permuted : DiaLibraryDecoys.Reversed;
+                if (decoys == DiaLibraryDecoys.Reversed)
+                    reversed.Add(protease.Name);
+
+                var entries = PredictFrom(proteins, new CannedProsit(), out var result, new CommonParameters(digestionParams: digestion),
+                    new DiaLibrarySearchTaskParameters { LibraryDecoys = decoys, LibraryPrecursorCharges = [2] });
+
+                // Motifs of several residues are rare in random sequence, too rare to hold a share to
+                if (result.TargetPrecursors > 50)
+                    Assert.That(result.DecoyPrecursors, Is.GreaterThan(0.8 * result.TargetPrecursors), $"{protease.Name}: {result}");
+            }
+        }
+        finally
+        {
+            foreach (var (name, _, _) in customs)
+                ProteaseDictionary.Dictionary.Remove(name);
+        }
+
+        Assert.That(reversed, Is.SupersetOf(customs.Select(c => c.Name)).And.SupersetOf(new[] { "elastase|P", "trypsin|P", "chymotrypsin|P", "Lys-C|P", "non-specific", "StcE" }));
+        Assert.That(new[] { "trypsin", "Arg-C", "Asp-N", "Glu-C", "Lys-N" }, Has.None.Matches<string>(reversed.Contains), "what can be permuted still is");
+    }
+
+    /// <summary>
+    /// A library is predicted for every digestion and fragmentation the files ask for, not only every protease: here one
+    /// run allows no missed cleavage and another is CID. The three hold the same run, so what they find in common is counted
+    /// and listed as a peptide once.
+    /// </summary>
+    [Test]
+    public void EachDigestionAndFragmentationGetsALibraryAndASharedPeptideIsListedOnce()
+    {
+        string folder = Path.Combine(_directory, "oneproteasethreelibraries");
+        Directory.CreateDirectory(folder);
+        var proteins = Proteins(150);
+        string fasta = WriteProteins(folder, proteins);
+        var run = SyntheticDiaRun.Plant(PredictFrom(proteins, new CannedProsit(), out _), e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0, withMs1: true);
+        string[] runs = [WriteRun(folder, "plain", run), WriteRun(folder, "noMissed", run, "MaxMissedCleavages = 0"), WriteRun(folder, "cid", run, "DissociationType = \"CID\"")];
+        var models = new CannedProsit();
+
+        string output = SearchRuns(folder, "output", models, fasta, runs);
+
+        var plain = EntriesOf(output, "DiaPredictedLibrary_trypsin.msl");
+        var noMissed = EntriesOf(output, "DiaPredictedLibrary_trypsin_2.msl");
+        var cid = EntriesOf(output, "DiaPredictedLibrary_trypsin_3.msl");
+        Assert.That(plain.Select(e => e.BaseSequence.Length).Distinct(), Is.EquivalentTo(new[] { 12, 24 }), "both one-piece and whole proteins");
+        Assert.That(noMissed.Select(e => e.BaseSequence.Length).Distinct(), Is.EqualTo(new[] { 12 }));
+        Assert.That(cid.Select(e => e.DissociationType).Distinct(), Is.EqualTo(new[] { DissociationType.CID }));
+        Assert.That(plain.Concat(noMissed).Select(e => e.DissociationType).Distinct(), Is.EqualTo(new[] { DissociationType.HCD }));
+        Assert.That(models.Sent["fragmentation_types"].Select(v => v.ToString()).Distinct(), Is.EquivalentTo(new[] { "HCD", "CID" }));
+
+        var precursorTable = new DiaPrecursorFile(Path.Combine(output, "AllDiaPrecursors.tsv"));
+        precursorTable.LoadResults();
+        var targets = precursorTable.Results.Where(r => r.Label == "T").ToList();
+        Assert.That(targets.Select(r => r.FileName).Distinct().Count(), Is.EqualTo(3), "every run is searched");
+        int distinct = targets.Select(r => (r.FullSequence, r.PrecursorCharge)).Distinct().Count();
+        Assert.That(distinct, Is.LessThan(targets.Count));
+        Assert.That(File.ReadAllText(Path.Combine(output, "results.txt")), Does.Contain($"All target precursors with q-value <= 0.01: {distinct}\r\n").Or.Contain($"All target precursors with q-value <= 0.01: {distinct}\n"));
+        var peptideTable = new DiaPeptideFile(Path.Combine(output, "AllDiaPeptides.tsv"));
+        peptideTable.LoadResults();
+        Assert.That(peptideTable.Results.Where(r => r.Label == "T").Select(r => r.FullSequence), Is.Not.Empty.And.Unique);
+    }
+
+    /// <summary>
+    /// A library is called too large by its size, whatever setting made it so, and by the memory free to build it in. The
+    /// task asks before Koina does any work, and the same proteins with more memory free are predicted without a word.
+    /// </summary>
+    [Test]
+    public void ALibraryTooLargeToBuildIsWarnedAboutBeforeKoinaIsAsked()
+    {
+        const long gb = 1L << 30;
+        long large = DiaLibrarySearchTask.LargeLibraryPrecursors / 4;
+        Assert.That(DiaLibrarySearchTask.LibrarySizeWarning(large - 1, charges: 2, 1000 * gb), Is.Null, "two charges, each with a decoy: four precursors a peptide");
+        Assert.That(DiaLibrarySearchTask.LibrarySizeWarning(large, charges: 2, 1000 * gb), Does.Contain("about 20 million precursors").And.Contain("4 hours").And.Not.Contain("likely to fail"));
+        Assert.That(DiaLibrarySearchTask.LibrarySizeWarning(large - 1, charges: 3, 1000 * gb), Is.Not.Null);
+        Assert.That(DiaLibrarySearchTask.LibrarySizeWarning(1_000_000, charges: 2, 4 * gb), Does.Contain("4 GB free").And.Contain("likely to fail"));
+        Assert.That(DiaLibrarySearchTask.LibrarySizeWarning(1_000_000, charges: 2, freeBytes: 0), Is.Null, "memory that cannot be read is not taken for none");
+
+        string folder = Directory.CreateDirectory(Path.Combine(_directory, "toolarge")).FullName;
+        var proteins = Proteins(150);
+        string fasta = WriteProteins(folder, proteins);
+        string mzml = WriteRun(folder, "run", SyntheticDiaRun.Plant(PredictFrom(proteins, new CannedProsit(), out _), e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0, withMs1: true));
+        List<string> Warnings(string name, long free)
+        {
+            var models = new CannedProsit();
+            string output = Directory.CreateDirectory(Path.Combine(folder, name, "Task1")).FullName;
+            int callsWhenWarned = 0;
+            var warnings = WarningsOf(() => new DiaLibrarySearchTask { PredictionModels = () => (models.Intensity, models.Irt), FreeMemory = () => free }
+                .RunTask(output, [new DbForTask(fasta, false)], [mzml], "Task1"), onWarning: w => { if (w.Contains("will be large")) callsWhenWarned = models.Calls; });
+            Assert.That(callsWhenWarned, Is.Zero);
+            return warnings;
+        }
+        Assert.That(Warnings("little", free: 1_000_000), Has.One.Contains("will be large"));
+        Assert.That(Warnings("plenty", free: 1000 * gb), Has.None.Contains("will be large"));
+    }
+
+    private static string ProseOf(string output) => File.ReadAllText(Path.Combine(output, "AutoGeneratedManuscriptProse.txt"));
+
+    /// <summary>
+    /// The manuscript prose says what a reader needs to repeat a search from a FASTA: each library and how it was predicted,
+    /// the settings each file was searched with (its own, where it has them, not the task's), the database's size, what the
+    /// results are held to, a run that could not be searched, and the papers behind the prediction. mzLib still reads the
+    /// spectra files from it.
+    /// </summary>
+    [Test]
+    public void TheManuscriptProseDescribesASearchThatPredictsItsLibraries()
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(_directory, "prose")).FullName;
+        var proteins = Proteins(150);
+        string fasta = WriteProteins(folder, proteins);
+        var run = SyntheticDiaRun.Plant(PredictFrom(proteins, new CannedProsit(), out _), e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0, withMs1: true);
+        var nothing = SyntheticDiaRun.Build(20, _ => false);
+        string[] runs = [WriteRun(folder, "plain", run), WriteRun(folder, "tight", run, "ProductMassTolerance = \"±12.0000 PPM\""), WriteRun(folder, "noMissed", run, "MaxMissedCleavages = 0"),
+            WriteRun(folder, "empty", nothing)];
+
+        string output = SearchRuns(folder, "output", new CannedProsit(), fasta, runs);
+
+        string prose = ProseOf(output);
+        Assert.That(prose, Does.Contain("Library: DiaPredictedLibrary_trypsin.msl, predicted from the protein databases (150 proteins)").And.Contain("Library: DiaPredictedLibrary_trypsin_2.msl"));
+        Assert.That(prose, Does.Contain("plain.mzML, tight.mzML, empty.mzML (trypsin): protease = trypsin; maximum missed cleavages = 2; minimum peptide length = 7; maximum peptide length = unspecified; "));
+        Assert.That(prose, Does.Contain("noMissed.mzML (trypsin): protease = trypsin; maximum missed cleavages = 0; "));
+        Assert.That(prose, Does.Contain("fixed modifications = Carbamidomethyl on C").And.Contain("variable modifications = Oxidation on M; ").And.Contain("dissociation type = HCD; "));
+        Assert.That(prose, Does.Contain("precursor mass tolerance = ±5.0000 PPM; product mass tolerance = ±20.0000 PPM (plain.mzML, empty.mzML); precursor mass tolerance = ±5.0000 PPM; product mass tolerance = ±12.0000 PPM (tight.mzML). "));
+        Assert.That(prose, Does.Contain("The combined search database contained 150 non-decoy protein entries including 0 contaminant sequences. "));
+        Assert.That(prose, Does.Contain("Precursors are reported at a q-value of at most 0.01 both in their run and across the runs searched against the same library"));
+        Assert.That(prose, Does.Contain("Protein groups were inferred by parsimony"));
+        Assert.That(prose, Does.Contain("empty.mzML could not be searched: "));
+        foreach (string doi in new[] { "10.1038/s41592-019-0426-7", "10.1101/2025.11.07.687302", "10.1038/s41467-025-64870-5" })
+            Assert.That(prose, Does.Contain("https://doi.org/" + doi));
+        Assert.That(Readers.InternalResults.MetaMorpheusProseFile.LocateInDirectory(output)!.SpectraFilePaths, Is.EqualTo(runs));
+    }
+
+    /// <summary>
+    /// With a library given and no proteins, the prose claims nothing the search did not use: no protease, modifications,
+    /// protein groups or prediction papers. The library is named with its SHA-256, as every database is.
+    /// </summary>
+    [Test]
+    public void TheManuscriptProseOfAGivenLibraryNamesItByItsContent()
+    {
+        var (mzml, library, _) = WriteInputs("givenprose");
+
+        string prose = ProseOf(SearchRuns(Path.GetDirectoryName(mzml)!, "output", new CannedProsit(), library, [mzml]));
+
+        Assert.That(prose, Does.Contain($"Library: {Path.GetFileName(library)}, as given: ").And.Contain("The following search settings were used: minimum peptide length = 7; "));
+        Assert.That(prose, Does.Contain("across the runs, and peptides").And.Not.Contain("protease = ").And.Not.Contain("modifications = ").And.Not.Contain("Protein groups were").And.Not.Contain("doi.org"));
+        string sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(library))).ToLowerInvariant();
+        Assert.That(prose, Does.Contain($"(SHA-256 {sha}, {new FileInfo(library).Length} bytes)"));
+    }
+
+    /// <summary>
+    /// A digestion or fragmentation one file sets that no library can be predicted for is refused before Koina is asked for
+    /// any library, rather than after the other files' libraries have been predicted.
+    /// </summary>
+    [TestCase("DissociationType = \"ETD\"", "ETD")]
+    [TestCase("DigestionAgent = \"singleN\"", "seeds")]
+    [TestCase("MinPeptideLength = 31", "gives no peptide")]
+    public void AFileWhoseLibraryCannotBePredictedIsRefusedBeforeKoinaIsAsked(string ownSetting, string said)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(_directory, "refused" + said.Length)).FullName;
+        string fasta = WriteProteins(folder, Proteins(5));
+        var run = SyntheticDiaRun.Build(20, _ => true);
+        string[] runs = [WriteRun(folder, "plain", run), WriteRun(folder, "own", run, ownSetting)];
+        var models = new CannedProsit();
+
+        var e = Assert.Throws<MetaMorpheusException>(() => SearchRuns(folder, "output", models, fasta, runs))!;
+
+        Assert.That(e.Message, Does.Contain(said));
+        Assert.That(models.Calls, Is.Zero);
+    }
+
+    /// <summary>
+    /// A file's own product and precursor mass tolerances take the place of the task's FragmentTolerancePpm and
+    /// Ms1TolerancePpm for that file alone, in its calibration and its search. The engine's tolerances are in ppm, so one in
+    /// daltons is refused, not ignored.
+    /// </summary>
+    [Test]
+    public void AFilesOwnTolerancesAreUsedForThatFile()
+    {
+        var (mzml, library, run) = WriteInputs("owntolerances");
+        string folder = Path.GetDirectoryName(mzml)!;
+        string own = WriteRun(folder, "own", run, "ProductMassTolerance = \"±12.0000 PPM\"", "PrecursorMassTolerance = \"±7.0000 PPM\"");
+
+        string output = SearchRuns(folder, "output", new CannedProsit(), library, [mzml, own]);
+
+        var rows = File.ReadAllLines(Path.Combine(output, "DiaCalibrationSummary.tsv")).Skip(1).Select(line => line.Split('\t')).ToDictionary(cells => cells[0], cells => (Ms1: cells[7], Fragment: cells[8]));
+        Assert.That(rows["owntolerances.mzML"], Is.EqualTo(("5", "20")));
+        Assert.That(rows["own.mzML"], Is.EqualTo(("7", "12")));
+        // The same file searched with those tolerances on the task
+        File.Delete(Path.ChangeExtension(own, ".toml"));
+        string onTheTask = SearchRuns(folder, "onTheTask", new CannedProsit(), library, [own], new DiaLibrarySearchTaskParameters { FragmentTolerancePpm = 12, Ms1TolerancePpm = 7 });
+        string[] CalibrationOf(string folderOfTask) => File.ReadAllLines(Path.Combine(folderOfTask, "DiaIrtCalibration.tsv")).Where(line => line.StartsWith("own.mzML")).ToArray();
+        Assert.That(CalibrationOf(output), Is.Not.Empty.And.EqualTo(CalibrationOf(onTheTask)));
+
+        string daltons = WriteRun(folder, "daltons", run, "ProductMassTolerance = \"±0.5000 Absolute\"");
+        var e = Assert.Throws<MetaMorpheusException>(() => SearchRuns(folder, "refused", new CannedProsit(), library, [daltons]))!;
+        Assert.That(e.Message, Does.Contain("daltons.mzML").And.Contain("ppm"));
+    }
+
+    /// <summary>
+    /// A given library is searched as it is, but a file's own peptide lengths keep its precursors for that file alone, and a
+    /// file whose own protease is not the task's is warned about, since the library's peptides do not change with it.
+    /// </summary>
+    [Test]
+    public void WithALibraryAFilesOwnPeptideLengthsApplyToItAndItsOwnProteaseIsWarnedAbout()
+    {
+        var (mzml, library, run) = WriteInputs("ownlengths", edit: entries =>
+        {
+            // Build adds each target, then its decoy; every other pair is lengthened to 16, before its K
+            for (int i = 0; i < entries.Count; i += 4)
+                foreach (var entry in new[] { entries[i], entries[i + 1] })
+                    entry.FullSequence = entry.BaseSequence = entry.BaseSequence[..^1] + new string('A', 16 - entry.BaseSequence.Length) + entry.BaseSequence[^1..];
+        });
+        string folder = Path.GetDirectoryName(mzml)!;
+        string own = WriteRun(folder, "own", run, "MinPeptideLength = 16", "DigestionAgent = \"Glu-C\"");
+
+        string output = "";
+        var warnings = WarningsOf(() => output = SearchRuns(folder, "output", new CannedProsit(), library, [mzml, own]));
+
+        var table = new DiaPrecursorFile(Path.Combine(output, "AllDiaPrecursors.tsv"));
+        table.LoadResults();
+        int[] LengthsOf(string name) => table.Results.Where(r => r.FileName.Contains(name)).Select(r => r.FullSequence.Length).Distinct().ToArray();
+        Assert.That(LengthsOf("ownlengths"), Has.Length.GreaterThan(1).And.Contain(16));
+        Assert.That(LengthsOf("own.mzML"), Is.EqualTo(new[] { 16 }));
+        Assert.That(File.ReadAllText(Path.Combine(output, "results.txt")), Does.Contain("own.mzML (Glu-C): Library precursors outside the search's peptide lengths (at least 16 residues)"));
+        Assert.That(warnings, Has.Some.Contains("own.mzML (Glu-C)").And.Contains("as it is"));
+    }
+
     /// <summary>
     /// Only the permuter's own refusal says to use reversed decoys. An mzLib failure after the decoys are made (here in the
     /// prediction; in use, a modification mzLib's own dictionary lacks) is not blamed on them: it reaches the user as it is.
@@ -1532,11 +1942,9 @@ public class DiaLibrarySearchTaskTests
             _ => new DiaLibrarySearchTaskParameters(),
         };
 
-        Assert.That(DiaLibrarySearchTask.PredictionUnsupported(commonParameters, [], parameters, model), Does.Contain(said));
-        Assert.That(DiaLibrarySearchTask.PredictionUnsupported(new CommonParameters(), [], new DiaLibrarySearchTaskParameters(), model), Is.Null, "the defaults can be predicted");
-        Assert.That(DiaLibrarySearchTask.PredictionUnsupported(new CommonParameters(dissociationType: DissociationType.CID), [], new DiaLibrarySearchTaskParameters(), model), Is.Null);
-        Assert.That(DiaLibrarySearchTask.PredictionUnsupported(new CommonParameters(), [DissociationType.ETD], new DiaLibrarySearchTaskParameters(), model), Does.Contain("ETD"),
-            "a file's own fragmentation counts too");
+        Assert.That(DiaLibrarySearchTask.PredictionUnsupported(commonParameters, parameters, model), Does.Contain(said));
+        Assert.That(DiaLibrarySearchTask.PredictionUnsupported(new CommonParameters(), new DiaLibrarySearchTaskParameters(), model), Is.Null, "the defaults can be predicted");
+        Assert.That(DiaLibrarySearchTask.PredictionUnsupported(new CommonParameters(dissociationType: DissociationType.CID), new DiaLibrarySearchTaskParameters(), model), Is.Null);
     }
 
     /// <summary>The task refuses an unpredictable search before asking Koina, and says to give it an .msl library instead.</summary>
@@ -1645,7 +2053,7 @@ public class DiaPredictedLibraryLiveTests
         PredictionClients.SpectralLibraryGeneration.MslLibraryBuildResult result;
         try
         {
-            entries = DiaLibrarySearchTask.PredictLibraryEntries([new Protein("MSLPDKAGTCVLVEGDRPYVLNSR", "P1")], new CommonParameters(), new DiaLibrarySearchTaskParameters(),
+            entries = DiaLibrarySearchTask.PredictLibraryEntries([new Protein("MSLPDKAGTCVLVEGDRPYVLNSR", "P1")], new CommonParameters(), new DiaLibrarySearchTaskParameters(), DiaLibraryDecoys.Permuted,
                 fixedModifications, variableModifications, intensity, irt, out result);
         }
         catch (MetaMorpheusException e) when (e.InnerException is (HttpRequestException and not KoinaInputRejectedException) or OperationCanceledException)

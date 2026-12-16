@@ -5,9 +5,13 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Text;
 using EngineLayer;
 using EngineLayer.DatabaseLoading;
 using EngineLayer.DiaLibrarySearch;
+using EngineLayer.FdrAnalysis;
+using EngineLayer.Indexing;
+using EngineLayer.Util;
 using MassSpectrometry;
 using MzLibUtil;
 using Omics.BioPolymer;
@@ -33,13 +37,17 @@ namespace TaskLayer;
 /// onto the library's iRT and its MS1 offset, then is searched and scored; results.txt reports the target precursors at
 /// the q-value threshold, per run and in total, and the target peptides. A protein database is not needed; given one
 /// (FASTA or XML, beside the library), the task also infers protein groups, and labels C the precursors and peptides
-/// whose proteins are all in a contaminant database.
+/// whose proteins are all in a contaminant database, and writes the precursors and peptides a second time in the search task's
+/// own format (AllDiaPrecursors.psmtsv and AllDiaPeptides.psmtsv, <see cref="DiaSpectralMatches"/>).
 /// <list type="bullet">
 /// <item>Given proteins and no library, it predicts one from them first, complete with targets and decoys (Prosit 2025
 /// through Koina, <see cref="PredictLibraryEntries"/>), and says so before it starts.</item>
 /// <item>Given a library, it searches that library's spectra only: a protein database beside it adds none, and results.txt
 /// says so.</item>
 /// <item>It takes one library; two or more are refused, as is a library with no decoys.</item>
+/// <item>Each run is searched with its own settings, the toml beside it, over the task's. Runs digested or fragmented
+/// differently are each searched against a library predicted for them, with their own precursor and peptide FDR, as DDA's is
+/// per protease; protein groups are inferred once, from every run.</item>
 /// </list>
 /// </summary>
 public class DiaLibrarySearchTask : MetaMorpheusTask
@@ -51,6 +59,9 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// answers from memory.
     /// </summary>
     internal Func<(FragmentIntensityModel Intensity, RetentionTimeModel Irt)>? PredictionModels { get; set; }
+
+    /// <summary>The memory free to build a predicted library in; a test sets it.</summary>
+    internal Func<long> FreeMemory { get; set; } = IndexPartitioning.AvailableBytes;
 
     public DiaLibrarySearchTask(DiaLibrarySearchTaskParameters parameters) : base(MyTask.DiaLibrarySearch)
     {
@@ -286,6 +297,44 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             Number(calibration.ApplyTo(parameters).EffectiveMs1TolerancePpm), Number(parameters.FragmentTolerancePpm));
     }
 
+    /// <summary>The runs searched against one library, under one precursor and peptide FDR: those that share a digestion and,
+    /// for a predicted library, a fragmentation.</summary>
+    /// <param name="Settings">Those runs' settings: the task's, with their files' own over them.</param>
+    /// <param name="Only">Whether every run is searched alike, so nothing written needs to say which runs it is about.</param>
+    private sealed record RunGroup(List<(string File, DiaLibrarySearchParameters Parameters)> Runs, CommonParameters Settings, bool Only)
+    {
+        public string Protease => Settings.DigestionParams.DigestionAgent.Name;
+        public string Name => $"{string.Join(", ", Runs.Select(run => Path.GetFileName(run.File)))} ({Protease})";
+        public string Label => Only ? "" : Name + ": ";
+    }
+
+    /// <summary>The runs, grouped by the library they need, in the order given.</summary>
+    /// <param name="predict">Whether libraries are predicted; a given one is the same whatever the fragmentation.</param>
+    private List<RunGroup> GroupRuns(List<string> files, FileSpecificParameters?[] fileSettings, bool predict)
+    {
+        var groups = files.Select((file, i) => (File: file, Parameters: WithOwnTolerances(Parameters.ToEngineParameters(), fileSettings[i], file),
+                Settings: SetAllFileSpecificCommonParams(CommonParameters, fileSettings[i], file)))
+            .GroupBy(run => (run.Settings.DigestionParams, predict ? run.Settings.DissociationType : default)).ToList();
+        return groups.Select(group => new RunGroup(group.Select(run => (run.File, run.Parameters)).ToList(), group.First().Settings, groups.Count == 1)).ToList();
+    }
+
+    /// <summary>A run's engine parameters: its file's own product and precursor mass tolerances, where it sets them, over the task's.</summary>
+    /// <exception cref="MetaMorpheusException">The file sets a tolerance in daltons, and the engine's are in ppm.</exception>
+    private static DiaLibrarySearchParameters WithOwnTolerances(DiaLibrarySearchParameters parameters, FileSpecificParameters? own, string file)
+    {
+        double Ppm(Tolerance? tolerance, double task) => tolerance switch
+        {
+            null => task,
+            PpmTolerance ppm => ppm.Value,
+            _ => throw new MetaMorpheusException($"The file-specific settings of {Path.GetFileName(file)} set a mass tolerance of {tolerance}, and a DIA library search takes its tolerances in ppm."),
+        };
+        return parameters with
+        {
+            FragmentTolerancePpm = Ppm(own?.ProductMassTolerance, parameters.FragmentTolerancePpm),
+            Ms1TolerancePpm = Ppm(own?.PrecursorMassTolerance, parameters.Ms1TolerancePpm),
+        };
+    }
+
     protected override MyTaskResults RunSpecific(string OutputFolder, List<DbForTask> dbFilenameList, List<string> currentRawFileList, string taskId,
         FileSpecificParameters[] fileSettingsList)
     {
@@ -299,7 +348,14 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         if (!predict && (libraries.Count != 1 || !string.Equals(Path.GetExtension(libraries[0].FilePath), ".msl", StringComparison.OrdinalIgnoreCase)))
             throw new MetaMorpheusException($"A DIA library search needs exactly one .msl library; {libraries.Count} spectral libraries were given.");
 
-        var parameters = Parameters.ToEngineParameters();
+        // The manuscript prose names each database by its content, and a library is one
+        foreach (var library in libraries)
+            library.RecordIdentity();
+
+        var groups = GroupRuns(currentRawFileList, fileSettingsList, predict);
+        if (!predict)
+            foreach (var group in groups.Where(g => !g.Settings.DigestionParams.DigestionAgent.Equals(CommonParameters.DigestionParams.DigestionAgent)))
+                Warn($"{group.Name}: the given library is searched as it is, whatever protease the file's own settings name. The peptide lengths, FDR and protein inference follow the file's settings.");
         // One threshold for every step, the search's identification filter threshold (MetaMorpheus #2982). Every filter
         // reads a DIA q-value: the search computes no PEP.
         double qValueThreshold = CommonParameters.FilterThreshold;
@@ -320,128 +376,199 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             contaminantAccessions = proteins.Where(p => p.IsContaminant).Select(p => p.Accession).ToHashSet();
         }
 
-        string? librarySummary = null;
-        string libraryPath = predict ? PredictLibrary(OutputFolder, taskId, proteins!, fixedModifications, variableModifications, out librarySummary)
-            : libraries[0].FilePath;
-        Status("Loading library...", taskId);
-        using var library = OpenLibrary(libraryPath);
-        // Refused once here, rather than by every run's calibration in turn
-        if (library.DecoyCount == 0)
-            throw new MetaMorpheusException($"{Path.GetFileName(libraryPath)} holds no decoys, so the search cannot estimate its FDR. Give a library that includes " +
-                "decoy precursors, or give no library and a protein database (FASTA or XML) to predict one from, complete with targets and decoys.");
-        // The search's peptide lengths keep the library's precursors, in calibration and in the search
-        var (searched, outsideTheLengths) = SearchedByLength(library, CommonParameters.DigestionParams);
-        if (searched is not null)
-            parameters = parameters with { SearchedPrecursors = searched };
-        // A given library is searched as it is: say so, since a protein database beside it could be taken to add to it
-        librarySummary ??= $"Library: {Path.GetFileName(libraryPath)}, as given: {library.PrecursorCount - library.DecoyCount} target and {library.DecoyCount} decoy precursors. " +
-            "Only its spectra are searched" + (proteinDatabases.Count > 0 ? "; the protein databases add none." : ".");
-
-        // Each run's targets passing its own q-value, kept until every run is in and the global q-values are known
-        var passing = new List<(string FileName, List<DiaPrecursorMatch> Matches, double Ms1ErrorLimitPpm)>();
-        var bestScores = new DiaPrecursorFdr.BestScores();
-        var bestPeptides = new DiaPeptideFdr.BestPrecursors();
-        // Each run's decoys passing its q-value, kept likewise when WriteDecoys lists them
-        var passingDecoys = new List<(string FileName, List<DiaPrecursorMatch> Matches)>();
-        string? firstRun = null;
+        // Every library is predicted before any run is searched, so a failure there costs no search
+        var predicted = predict ? PredictLibraries(OutputFolder, taskId, proteins!, fixedModifications, variableModifications, groups) : null;
+        bool mixedDecoys = predicted?.Select(library => library.Decoys).Distinct().Count() > 1;
+        bool anySearched = false;
         var calibrationLines = new List<string> { "File Name\tAnchorRtMin\tLibraryIrt\tCalibratedIrt\tResidualIrt" };
         var summaryLines = new List<string> { CalibrationSummaryHeader };
         // Runs calibration could not use (no DIA MS2 scans, too few anchors): the others are searched and written without them
         var skipped = new List<(string FileName, string Reason)>();
-        foreach (string rawFile in currentRawFileList)
-        {
-            if (GlobalVariables.StopLoops)
-                break;
-            string fileName = Path.GetFileName(rawFile);
-            var ids = new List<string> { taskId, "Individual Spectra Files", rawFile };
-            StartingDataFile(rawFile, ids);
-
-            Status("Loading spectra file...", ids);
-            var scans = LoadScans(rawFile);
-            Status("Calibrating retention time...", ids);
-            DiaIrtCalibration calibration;
-            try
-            {
-                calibration = DiaIrtSelfCalibration.Calibrate(scans, library, parameters, CommonParameters);
-            }
-            catch (MetaMorpheusException e)
-            {
-                skipped.Add((fileName, e.Message));
-                Warn($"{fileName} is skipped, and the other runs are searched and written without it. {e.Message}");
-                FinishedDataFile(rawFile, ids);
-                continue;
-            }
-            summaryLines.Add(CalibrationSummaryRow(fileName, calibration, parameters));
-            foreach (var (rt, irt) in calibration.Anchors)
-            {
-                double calibrated = calibration.Model.ToIrt(rt).Value;
-                calibrationLines.Add(string.Join('\t', fileName, rt.Value.ToString("R", CultureInfo.InvariantCulture), irt.Value.ToString("R", CultureInfo.InvariantCulture),
-                    calibrated.ToString("R", CultureInfo.InvariantCulture), (irt.Value - calibrated).ToString("R", CultureInfo.InvariantCulture)));
-            }
-            Status("Searching...", ids);
-            var results = (DiaLibrarySearchResults)new DiaLibrarySearchEngine(scans, library, calibration.Model, calibration.ApplyTo(parameters),
-                CommonParameters, FileSpecificParameters, ids).Run();
-
-            bestScores.Add(results.Matches);
-            bestPeptides.Add(fileName, results.Matches);
-            if (Parameters.WriteDecoys)
-                passingDecoys.Add((fileName, PassingDecoys(results.Matches, qValueThreshold)));
-            firstRun ??= rawFile;
-            passing.Add((fileName, PassingTargets(results.Matches, qValueThreshold).ToList(), DiaCoElutingModifiedForms.Ms1ErrorLimitPpm(calibration.Ms1Offset)));
-            FinishedDataFile(rawFile, ids);
-        }
-        if (passing.Count == 0 && skipped.Count > 0)
-            throw new MetaMorpheusException("No run could be searched. " +
-                string.Join(" ", skipped.Select(s => $"{s.FileName}: {s.Reason}")));
-
-        // PLAN D4: a precursor is reported in a run when both its run q-value and its global q-value (best score across the
-        // runs, then target-decoy competition) pass. The headline is the distinct precursors reported; with one run the
-        // global q-value is the run's, so every run-passing target is reported.
-        var global = bestScores.GlobalQValues();
-        // Each passing target's quantity, from one set of fragments chosen over the runs it passed in
-        var quantified = QuantifyAcrossRuns(passing.Select(run => (IReadOnlyList<DiaPrecursorMatch>)run.Matches).ToList(), parameters);
-        for (int i = 0; i < passing.Count; i++)
-            passing[i] = (passing[i].FileName, quantified[i], passing[i].Ms1ErrorLimitPpm);
         var rows = new List<DiaPrecursorFromTsv>();
-        var reported = new HashSet<int>();
+        var decoyRows = new List<DiaPrecursorFromTsv>();
+        var passingPeptides = new List<(DiaPeptideMatch Peptide, DiaPeptideFromTsv Row, SpectralMatch? AtApex)>();
+        // The precursors as the search task's table lists matches, when there are proteins to list them on
+        var precursorMatches = new List<SpectralMatch>();
+        var database = proteins?.DistinctBy(p => p.Accession).ToDictionary(p => p.Accession);
+        var peptideSets = new List<DiaPeptideSet>();
+        var reported = new HashSet<(string FullSequence, int Charge)>();
         var perRun = new List<string>();
+        var librarySummaries = new List<string>();
         // Modified forms that are their unmodified form's signal, among the rows reported: flagged, not removed
         var coElutingLines = new List<string> { DiaCoElutingModifiedForms.Header };
-        foreach (var (fileName, matches, ms1ErrorLimitPpm) in passing)
+        for (int g = 0; g < groups.Count; g++)
         {
-            var kept = Reported(matches, global, qValueThreshold);
-            rows.AddRange(kept.Select(m => PrecursorRow(m, fileName, library, global[m.PrecursorIndex], contaminantAccessions)));
-            var keptIndices = kept.Select(m => m.PrecursorIndex).ToHashSet();
-            coElutingLines.AddRange(DiaCoElutingModifiedForms.Find(matches, CommonParameters.ListOfModsFixed, ms1ErrorLimitPpm)
-                .Where(f => keptIndices.Contains(f.Form.PrecursorIndex)).Select(f => DiaCoElutingModifiedForms.Row(fileName, f, ms1ErrorLimitPpm)));
-            reported.UnionWith(keptIndices);
-            perRun.Add($"{fileName}: {kept.Count} target precursors with q-value <= {threshold}");
+            var group = groups[g];
+            Status("Loading library...", taskId);
+            string libraryPath = predicted is null ? libraries[0].FilePath : predicted[g].Path;
+            using var library = OpenLibrary(libraryPath);
+            // Refused once here, rather than by every run's calibration in turn
+            if (library.DecoyCount == 0)
+                throw new MetaMorpheusException($"{Path.GetFileName(libraryPath)} holds no decoys, so the search cannot estimate its FDR. Give a library that includes " +
+                    "decoy precursors, or give no library and a protein database (FASTA or XML) to predict one from, complete with targets and decoys.");
+            // A given library is searched as it is: say so, since a protein database beside it could be taken to add to it
+            librarySummaries.Add(group.Label + (predicted?[g].Summary ??
+                $"Library: {Path.GetFileName(libraryPath)}, as given: {library.PrecursorCount - library.DecoyCount} target and {library.DecoyCount} decoy precursors. " +
+                "Only its spectra are searched" + (proteinDatabases.Count > 0 ? "; the protein databases add none." : ".")));
+            // The search's peptide lengths keep the library's precursors, in calibration and in the search
+            var (searched, outsideTheLengths) = SearchedByLength(library, group.Settings.DigestionParams);
+            if (outsideTheLengths > 0)
+                librarySummaries.Add(group.Label + OutsideTheLengths(group.Settings.DigestionParams, outsideTheLengths, library.PrecursorCount));
+
+            // Each run's targets passing its own q-value, kept until every run of its group is in and the global q-values are known
+            var passing = new List<(string FileName, List<DiaPrecursorMatch> Matches, double Ms1ErrorLimitPpm)>();
+            var bestScores = new DiaPrecursorFdr.BestScores();
+            var bestPeptides = new DiaPeptideFdr.BestPrecursors();
+            // Each run's decoys passing its q-value, kept likewise when WriteDecoys lists them
+            var passingDecoys = new List<(string FileName, List<DiaPrecursorMatch> Matches)>();
+            string? firstRun = null;
+            // Each passing match at its apex scan, made while its run's scans are in memory
+            var atApex = new Dictionary<(string Run, int PrecursorIndex), SpectralMatch>();
+            foreach (var (rawFile, runParameters) in group.Runs)
+            {
+                if (GlobalVariables.StopLoops)
+                    break;
+                string fileName = Path.GetFileName(rawFile);
+                var parameters = runParameters with { SearchedPrecursors = searched };
+                var ids = new List<string> { taskId, "Individual Spectra Files", rawFile };
+                StartingDataFile(rawFile, ids);
+
+                Status("Loading spectra file...", ids);
+                var scans = LoadScans(rawFile);
+                Status("Calibrating retention time...", ids);
+                DiaIrtCalibration calibration;
+                try
+                {
+                    calibration = DiaIrtSelfCalibration.Calibrate(scans, library, parameters, CommonParameters);
+                }
+                catch (MetaMorpheusException e)
+                {
+                    skipped.Add((fileName, e.Message));
+                    Warn($"{fileName} is skipped, and the other runs are searched and written without it. {e.Message}");
+                    FinishedDataFile(rawFile, ids);
+                    continue;
+                }
+                summaryLines.Add(CalibrationSummaryRow(fileName, calibration, parameters));
+                foreach (var (rt, irt) in calibration.Anchors)
+                {
+                    double calibrated = calibration.Model.ToIrt(rt).Value;
+                    calibrationLines.Add(string.Join('\t', fileName, rt.Value.ToString("R", CultureInfo.InvariantCulture), irt.Value.ToString("R", CultureInfo.InvariantCulture),
+                        calibrated.ToString("R", CultureInfo.InvariantCulture), (irt.Value - calibrated).ToString("R", CultureInfo.InvariantCulture)));
+                }
+                Status("Searching...", ids);
+                var results = (DiaLibrarySearchResults)new DiaLibrarySearchEngine(scans, library, calibration.Model, calibration.ApplyTo(parameters),
+                    CommonParameters, FileSpecificParameters, ids).Run();
+
+                bestScores.Add(results.Matches);
+                bestPeptides.Add(fileName, results.Matches);
+                if (Parameters.WriteDecoys)
+                    passingDecoys.Add((fileName, PassingDecoys(results.Matches, qValueThreshold)));
+                firstRun ??= rawFile;
+                passing.Add((fileName, PassingTargets(results.Matches, qValueThreshold).ToList(), DiaCoElutingModifiedForms.Ms1ErrorLimitPpm(calibration.Ms1Offset)));
+                if (database is not null)
+                {
+                    var scanOf = scans.ToDictionary(scan => scan.OneBasedScanNumber);
+                    var matches = passing[^1].Matches.Concat(Parameters.WriteDecoys ? passingDecoys[^1].Matches : []);
+                    foreach (var match in matches.AsParallel().AsOrdered().WithDegreeOfParallelism(CommonParameters.MaxThreadsToUsePerFile).Select(m =>
+                        DiaSpectralMatches.AtApex(m, library.GetEntry(m.PrecursorIndex)!, scanOf[m.ApexScanNumber], rawFile, parameters.FragmentTolerancePpm, group.Settings, database)))
+                        atApex[(fileName, match.ScanIndex)] = match;
+                }
+                FinishedDataFile(rawFile, ids);
+            }
+            if (passing.Count == 0)
+                continue;
+            anySearched = true;
+
+            // PLAN D4: a precursor is reported in a run when both its run q-value and its global q-value (best score across the
+            // runs, then target-decoy competition) pass. The headline is the distinct precursors reported; with one run the
+            // global q-value is the run's, so every run-passing target is reported.
+            var global = bestScores.GlobalQValues();
+            void ListAtApex(string run, IEnumerable<DiaPrecursorMatch> reportedInRun, Dictionary<int, double> globalQValues)
+            {
+                foreach (var match in reportedInRun.Where(_ => database is not null))
+                {
+                    var listed = atApex[(run, match.PrecursorIndex)];
+                    listed.PsmFdrInfo = QValueOnly(globalQValues[match.PrecursorIndex]);
+                    precursorMatches.Add(listed);
+                }
+            }
+            // Each passing target's quantity, from one set of fragments chosen over the runs it passed in
+            var quantified = QuantifyAcrossRuns(passing.Select(run => (IReadOnlyList<DiaPrecursorMatch>)run.Matches).ToList(), Parameters.ToEngineParameters());
+            for (int i = 0; i < passing.Count; i++)
+                passing[i] = (passing[i].FileName, quantified[i], passing[i].Ms1ErrorLimitPpm);
+            foreach (var (fileName, matches, ms1ErrorLimitPpm) in passing)
+            {
+                var kept = Reported(matches, global, qValueThreshold);
+                rows.AddRange(kept.Select(m => PrecursorRow(m, fileName, library, global[m.PrecursorIndex], contaminantAccessions)));
+                var keptIndices = kept.Select(m => m.PrecursorIndex).ToHashSet();
+                coElutingLines.AddRange(DiaCoElutingModifiedForms.Find(matches, CommonParameters.ListOfModsFixed, ms1ErrorLimitPpm)
+                    .Where(f => keptIndices.Contains(f.Form.PrecursorIndex)).Select(f => DiaCoElutingModifiedForms.Row(fileName, f, ms1ErrorLimitPpm)));
+                reported.UnionWith(kept.Select(m => (m.FullSequence, m.Charge)));
+                ListAtApex(fileName, kept, global);
+                perRun.Add($"{fileName}: {kept.Count} target precursors with q-value <= {threshold}");
+            }
+            if (Parameters.WriteDecoys)
+            {
+                var decoyGlobal = bestScores.GlobalDecoyQValues();
+                foreach (var (run, matches) in passingDecoys)
+                {
+                    var kept = Reported(matches, decoyGlobal, qValueThreshold);
+                    decoyRows.AddRange(kept.Select(m => PrecursorRow(m, run, library, decoyGlobal[m.PrecursorIndex], contaminantAccessions)));
+                    ListAtApex(run, kept, decoyGlobal);
+                }
+            }
+
+            // PLAN D4, "peptide, global": each peptide's best precursor over the runs, then a fresh competition among peptides
+            var peptides = bestPeptides.Assign();
+            passingPeptides.AddRange(peptides.Where(p => (Parameters.WriteDecoys || !p.Peptide.IsDecoy) && p.Peptide.QValue <= qValueThreshold)
+                .Select(p => (p.Peptide, PeptideRow(p.Peptide, p.Precursor, p.Run, library, contaminantAccessions), atApex.GetValueOrDefault((p.Run, p.Precursor.PrecursorIndex)))));
+            var ionsOf = peptides.ToDictionary(p => (p.Peptide.FullSequence, p.Peptide.IsDecoy), p => atApex.GetValueOrDefault((p.Run, p.Precursor.PrecursorIndex))?.MatchedFragmentIons);
+            if (proteins is not null && Parameters.DoParsimony)
+                peptideSets.Add(PeptideSetOf(peptides, library, group.Settings, firstRun!, mixedDecoys && predicted![g].Decoys == DiaLibraryDecoys.Reversed) with
+                {
+                    IonsOf = peptide => ionsOf.GetValueOrDefault((peptide.FullSequence, peptide.IsDecoy)),
+                });
         }
+        if (!anySearched && skipped.Count > 0)
+            throw new MetaMorpheusException("No run could be searched. " +
+                string.Join(" ", skipped.Select(s => $"{s.FileName}: {s.Reason}")));
         int total = reported.Count;
 
         bool contaminantsAssessed = dbFilenameList.Any(db => db.IsContaminant);
         // The tables list decoys and contaminants as the search task's do (WriteDecoys, WriteContaminants); results.txt counts
         // the targets either way
         bool Listed(string label) => Parameters.WriteContaminants || !DecoyContaminantTargetLabel.IsContaminant(label);
-        var decoyGlobal = Parameters.WriteDecoys ? bestScores.GlobalDecoyQValues() : [];
-        var decoyRows = passingDecoys.SelectMany(run => Reported(run.Matches, decoyGlobal, qValueThreshold)
-            .Select(m => PrecursorRow(m, run.FileName, library, decoyGlobal[m.PrecursorIndex], contaminantAccessions)));
         string tablePath = Path.Combine(OutputFolder, "AllDiaPrecursors.tsv");
         new DiaPrecursorFile(tablePath, rows.Where(r => Listed(r.Label)).Concat(decoyRows).ToList(), contaminantsAssessed).WriteResults(tablePath);
         FinishedWritingFile(tablePath, new List<string> { taskId });
 
-        // PLAN D4, "peptide, global": each peptide's best precursor over the runs, then a fresh competition among peptides
-        var peptides = bestPeptides.Assign();
-        var peptideRows = peptides.Where(p => !p.Peptide.IsDecoy && p.Peptide.QValue <= qValueThreshold)
-            .Select(p => PeptideRow(p.Peptide, p.Precursor, p.Run, library, contaminantAccessions)).ToList();
-        var decoyPeptideRows = peptides.Where(p => Parameters.WriteDecoys && p.Peptide.IsDecoy && p.Peptide.QValue <= qValueThreshold)
-            .Select(p => PeptideRow(p.Peptide, p.Precursor, p.Run, library, contaminantAccessions));
+        // A peptide that two groups' libraries hold is listed once, from the group it passes best in
+        passingPeptides = passingPeptides.GroupBy(p => (p.Peptide.FullSequence, p.Peptide.IsDecoy)).Select(p => p.MinBy(q => q.Peptide.QValue)).ToList();
+        var peptideRows = passingPeptides.Where(p => !p.Peptide.IsDecoy).Select(p => p.Row).ToList();
         string peptidePath = Path.Combine(OutputFolder, "AllDiaPeptides.tsv");
-        new DiaPeptideFile(peptidePath, peptideRows.Where(r => Listed(r.Label)).Concat(decoyPeptideRows).ToList(), contaminantsAssessed).WriteResults(peptidePath);
+        new DiaPeptideFile(peptidePath, peptideRows.Where(r => Listed(r.Label)).Concat(passingPeptides.Where(p => p.Peptide.IsDecoy).Select(p => p.Row)).ToList(), contaminantsAssessed).WriteResults(peptidePath);
         FinishedWritingFile(peptidePath, new List<string> { taskId });
 
-        int? proteinGroupCount = proteins is null || firstRun is null || !Parameters.DoParsimony ? null
-            : WriteProteinGroups(OutputFolder, taskId, peptides, proteins, library, firstRun, fixedModifications, variableModifications);
+        DiaProteinInferenceResult? inference = null;
+        if (peptideSets.Count > 0)
+        {
+            Status("Inferring protein groups...", taskId);
+            inference = DiaProteinInference.Infer(peptideSets, proteins!, CommonParameters, fixedModifications, variableModifications);
+        }
+        int? proteinGroupCount = inference is null ? null : WriteProteinGroups(OutputFolder, taskId, peptideSets, inference);
+
+        if (database is not null)
+        {
+            // As the search task's, the matches keep the proteins parsimony kept, where it kept any of theirs
+            var parsimonious = inference?.ProteinGroups.SelectMany(g => g.Proteins).ToHashSet() ?? [];
+            foreach (var (peptide, _, match) in passingPeptides.Where(p => p.AtApex is not null))
+                match!.PeptideFdrInfo = QValueOnly(peptide.QValue);
+            var peptideMatches = passingPeptides.Select(p => p.AtApex).OfType<SpectralMatch>().ToList();
+            foreach (var match in precursorMatches.Union(peptideMatches).Where(m => !m.IsDecoy && m.BestMatchingBioPolymersWithSetMods.Any(h => parsimonious.Contains(h.SpecificBioPolymer.Parent))))
+                match.TrimProteinMatches(parsimonious);
+            WriteAsSearchTask(precursorMatches, Path.Combine(OutputFolder, "AllDiaPrecursors.psmtsv"), taskId, peptideLevel: false);
+            WriteAsSearchTask(peptideMatches, Path.Combine(OutputFolder, "AllDiaPeptides.psmtsv"), taskId, peptideLevel: true);
+        }
 
         // Each run's calibration anchors (D12), so a bad retention-time fit can be seen
         string calibrationPath = Path.Combine(OutputFolder, "DiaIrtCalibration.tsv");
@@ -460,16 +587,86 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         MyTaskResults.AddTaskSummaryText($"All target precursors with q-value <= {threshold}: {total}");
         MyTaskResults.AddTaskSummaryText($"All target peptides with q-value <= {threshold}: {peptideRows.Count}");
         MyTaskResults.AddTaskSummaryText($"Modified target precursors flagged as their unmodified form's signal (AllDiaCoElutingModifiedForms.tsv): {coElutingLines.Count - 1} of {rows.Count} precursor rows");
-        if (proteinGroupCount is int groups)
-            MyTaskResults.AddTaskSummaryText($"All target protein groups with q-value <= {threshold}: {groups}");
+        if (proteinGroupCount is int proteinGroups)
+            MyTaskResults.AddTaskSummaryText($"All target protein groups with q-value <= {threshold}: {proteinGroups}");
         foreach (string line in perRun)
             MyTaskResults.AddTaskSummaryText(line);
         foreach (var (fileName, reason) in skipped)
             MyTaskResults.AddTaskSummaryText($"{fileName}: skipped. {reason}");
-        MyTaskResults.AddTaskSummaryText(librarySummary);
-        if (outsideTheLengths > 0)
-            MyTaskResults.AddTaskSummaryText(OutsideTheLengths(CommonParameters.DigestionParams, outsideTheLengths, library.PrecursorCount));
+        foreach (string line in librarySummaries)
+            MyTaskResults.AddTaskSummaryText(line);
+        ProseCreatedWhileRunning.Append(SearchProse(groups, predict, librarySummaries, proteins, fixedModifications, variableModifications, proteinGroupCount is not null, skipped));
         return MyTaskResults;
+    }
+
+    /// <summary>
+    /// The search for the manuscript prose: the library, the settings, and what the results are held to. The settings are the
+    /// ones each group of runs was searched with, a file's own included, not the task's.
+    /// </summary>
+    private string SearchProse(List<RunGroup> groups, bool predicted, List<string> librarySummaries, List<Protein>? proteins, List<Modification> fixedModifications,
+        List<Modification> variableModifications, bool proteinGroupsWritten, List<(string FileName, string Reason)> skipped)
+    {
+        string threshold = CommonParameters.FilterThreshold.ToString(CultureInfo.InvariantCulture);
+        var prose = new StringBuilder("The data-independent acquisition (DIA) data were searched against a spectral library. ");
+        foreach (string library in librarySummaries)
+            prose.Append(library.TrimEnd('.')).Append(". ");
+
+        prose.Append("The following search settings were used: ");
+        foreach (var group in groups)
+        {
+            prose.Append(group.Label);
+            // With a given library and no proteins nothing is digested: only the lengths are used
+            prose.Append(proteins is null ? LengthProse(group.Settings.DigestionParams)
+                : $"protease = {group.Protease}; " + DigestionProse(group.Settings, fixedModifications, variableModifications));
+            if (predicted)
+                prose.Append($"dissociation type = {group.Settings.DissociationType}; ");
+            var byTolerance = group.Runs.GroupBy(run => (run.Parameters.Ms1TolerancePpm, run.Parameters.FragmentTolerancePpm)).ToList();
+            prose.AppendJoin("; ", byTolerance.Select(runs => $"precursor mass tolerance = {new PpmTolerance(runs.Key.Ms1TolerancePpm)}; product mass tolerance = {new PpmTolerance(runs.Key.FragmentTolerancePpm)}" +
+                (byTolerance.Count == 1 ? "" : $" ({string.Join(", ", runs.Select(run => Path.GetFileName(run.File)))})"))).Append(". ");
+        }
+        if (!predicted && proteins is not null)
+            prose.Append("The library was given, so its precursors do not depend on the digestion settings, which were used for the peptide lengths searched and for protein inference. ");
+        if (proteins is not null)
+            prose.Append($"The combined search database contained {proteins.Count} non-decoy protein entries including {proteins.Count(p => p.IsContaminant)} contaminant sequences. ");
+
+        // DiaIrtSelfCalibration, then mzLib's TargetDecoyRescorer in DiaLibrarySearchEngine
+        prose.Append("Each run's retention times were calibrated onto the library's iRT scale from its own confident identifications. ");
+        prose.Append("Precursors were scored in each run by a classifier trained on that run's targets and decoys. ");
+        // Reported, DiaPrecursorFdr and DiaPeptideFdr; each group of runs is its own pool
+        string together = groups.Count == 1 ? "the runs" : "the runs searched against the same library";
+        prose.Append($"Precursors are reported at a q-value of at most {threshold} both in their run and across {together}, and peptides at a q-value of at most {threshold} across {together}. ");
+        if (proteinGroupsWritten)
+            prose.Append((Parameters.ProteinGroupsFromLibrary ? "Protein groups were fixed from the library" : "Protein groups were inferred by parsimony from the peptides of every run") +
+                $" and are reported at a q-value of at most {threshold}. ");
+        foreach (var (fileName, reason) in skipped)
+            prose.Append($"{fileName} could not be searched: {reason.TrimEnd('.')}. ");
+        if (predicted)
+            prose.Append("Publications using a library predicted with Prosit through Koina should cite Gessulat et al., Nat. Methods 2019, 16, 509-518, https://doi.org/10.1038/s41592-019-0426-7; " +
+                "Gabriel et al., bioRxiv 2025, https://doi.org/10.1101/2025.11.07.687302; and Lautenbacher et al., Nat. Commun. 2025, 16, 9933, https://doi.org/10.1038/s41467-025-64870-5. ");
+        return prose.AppendLine().AppendLine().ToString();
+    }
+
+    /// <summary>A match's FDR columns when only its q-value is known: no PEP, written as the search task writes one not computed.</summary>
+    private static FdrInfo QValueOnly(double qValue) => new() { QValue = qValue, QValueNotch = qValue, PEP = double.NaN, PEP_QValue = 2 };
+
+    /// <summary>
+    /// Writes matches with the search task's own writer, best first, contaminants as WriteContaminants says. The cumulative
+    /// target and decoy counts are over the rows listed.
+    /// </summary>
+    private void WriteAsSearchTask(IEnumerable<SpectralMatch> matches, string path, string taskId, bool peptideLevel)
+    {
+        var listed = matches.Where(m => Parameters.WriteContaminants || !m.IsContaminant).OrderByDescending(m => m).ToList();
+        int targets = 0, decoys = 0;
+        foreach (var match in listed)
+        {
+            var fdr = match.GetFdrInfo(peptideLevel);
+            fdr.CumulativeDecoy = fdr.CumulativeDecoyNotch = match.IsDecoy ? ++decoys : decoys;
+            fdr.CumulativeTarget = fdr.CumulativeTargetNotch = match.IsDecoy ? targets : ++targets;
+        }
+        if (!peptideLevel)
+            FdrAnalysisEngine.CountPsm(listed, CommonParameters);
+        WritePsmsToTsv(listed, path, SearchParameters.DefaultModsToWriteSelection(), peptideLevel, CommonParameters.MaxThreadsToUsePerFile);
+        FinishedWritingFile(path, new List<string> { taskId });
     }
 
     /// <summary>A predicted library's file name in the task's output folder.</summary>
@@ -484,27 +681,121 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         "It is written to the output folder as " + PredictedLibraryFileName + ", which later searches can be given as their library.";
 
     /// <summary>
-    /// Predicts a library from the proteins, writes it to the output folder as <see cref="PredictedLibraryFileName"/>, so it
-    /// can be searched again, and returns its path. The call blocks for as long as Koina takes (a proteome is tens of
-    /// minutes); <paramref name="summary"/> is its results.txt line.
+    /// Predicts each group's library (<see cref="PredictLibrary"/>), once every group's is known to be predictable: Koina is
+    /// asked for none when one file's own digestion or fragmentation would have its library refused. One group's library is
+    /// <see cref="PredictedLibraryFileName"/>; several are named for their proteases. A library whose digestion cannot have
+    /// permuted decoys (<see cref="CannotPermute"/>) gets reversed ones, with a warning, so any protease can be searched.
     /// </summary>
-    private string PredictLibrary(string outputFolder, string taskId, List<Protein> proteins, List<Modification> fixedModifications,
-        List<Modification> variableModifications, out string summary)
+    private List<(string Path, string Summary, DiaLibraryDecoys Decoys)> PredictLibraries(string outputFolder, string taskId, List<Protein> proteins, List<Modification> fixedModifications,
+        List<Modification> variableModifications, List<RunGroup> groups)
     {
         var (intensity, irt) = PredictionModels?.Invoke() ?? KoinaModels();
-        if (PredictionUnsupported(CommonParameters, FileSpecificParameters?.Select(f => f.Parameters.DissociationType) ?? [], Parameters, intensity) is string unpredictable)
-            throw new MetaMorpheusException($"No .msl library was given, and one cannot be predicted from the proteins: {unpredictable}. Give the search an .msl library.");
-        Warn(PredictedLibraryNotice);
+        var paths = new List<string>();
+        var decoys = new List<DiaLibraryDecoys>();
+        foreach (var group in groups)
+        {
+            string? unpredictable = PredictionUnsupported(group.Settings, Parameters, intensity);
+            var digestion = unpredictable is null ? PredictableDigestion(group.Settings, intensity, irt) : null;
+            if (digestion is not null && !proteins.Any(p => p.Digest(digestion, fixedModifications, variableModifications).Any()))
+                unpredictable = $"{group.Protease}, with up to {digestion.MaxMissedCleavages} missed cleavages, gives no peptide of {digestion.MinLength} residues or more " +
+                    $"that the models can predict (at most {digestion.MaxLength})";
+            if (unpredictable is not null)
+                throw new MetaMorpheusException($"{group.Label}No .msl library was given, and one cannot be predicted from the proteins: {unpredictable}. Give the search an .msl library.");
+            if (LibrarySizeWarning(IndexPartitioning.EstimatePeptides(proteins, group.Settings, digestion!, fixedModifications, variableModifications),
+                    Parameters.LibraryPrecursorCharges.Count, FreeMemory()) is string tooLarge)
+                Warn(group.Label + tooLarge);
+
+            string? why = Parameters.LibraryDecoys == DiaLibraryDecoys.Permuted ? CannotPermute(proteins, digestion!) : null;
+            decoys.Add(why is null ? Parameters.LibraryDecoys : DiaLibraryDecoys.Reversed);
+            if (why is not null)
+                Warn($"{group.Label}Permuted decoys cannot be made for {group.Protease}, so this library's decoys are reversed proteins. Reversed decoys are easier to reject " +
+                    $"than permuted ones, so expect somewhat more false matches than the q-values say. Why: {why}");
+
+            string stem = groups.Count == 1 ? Path.GetFileNameWithoutExtension(PredictedLibraryFileName)
+                : $"{Path.GetFileNameWithoutExtension(PredictedLibraryFileName)}_{group.Protease}";
+            string path = PathSafety.MakeSafeOutputPath(Path.Combine(outputFolder, stem), ".msl");
+            for (int n = 2; paths.Contains(path, StringComparer.OrdinalIgnoreCase); n++)
+                path = PathSafety.MakeSafeOutputPath(Path.Combine(outputFolder, $"{stem}_{n}"), ".msl");
+            paths.Add(path);
+        }
+        return groups.Select((group, g) => (paths[g], PredictLibrary(paths[g], taskId, proteins, group, decoys[g], fixedModifications, variableModifications, intensity, irt), decoys[g])).ToList();
+    }
+
+    /// <summary>A predicted library is called large from here: about 4 hours of Koina, at <see cref="PrecursorsPerHour"/>.</summary>
+    internal const long LargeLibraryPrecursors = 20_000_000;
+
+    // What a build costs, from the benchmark library of 5.25 million precursors: 57 minutes through Koina and a 3.6 GB file, so
+    // about 27 fragments each. The builder keeps every entry until the library is saved, and an entry with 27 takes this much.
+    private const double PrecursorsPerHour = 5.5e6;
+    private const int FragmentsPerPrecursor = 27;
+    private const long HeapBytesPerPrecursor = 3_400;
+
+    /// <summary>
+    /// What to tell the user of a library that will need more memory than is free, or hours of Koina, or null for any other.
+    /// It goes by the library's size, not by a setting: many missed cleavages are no trouble with few proteins.
+    /// </summary>
+    /// <param name="peptides">The target peptides expected, modified forms included.</param>
+    /// <param name="freeBytes">The memory free, or 0 when it is not known.</param>
+    internal static string? LibrarySizeWarning(long peptides, int charges, long freeBytes)
+    {
+        // Each with a decoy
+        long precursors = 2 * peptides * charges, heapBytes = precursors * HeapBytesPerPrecursor;
+        bool outOfMemory = freeBytes > 0 && heapBytes > freeBytes;
+        if (!outOfMemory && precursors < LargeLibraryPrecursors)
+            return null;
+        static string Gb(double bytes) => (bytes / (1L << 30)).ToString("N0", CultureInfo.InvariantCulture) + " GB";
+        double fileBytes = precursors * (MslWriter.EstimateFileSize(1_000_000, FragmentsPerPrecursor, avgStringBytes: 20) / 1e6);
+        return $"This predicted library will be large: about {(precursors / 1e6).ToString("N0", CultureInfo.InvariantCulture)} million precursors, decoys included. " +
+            $"Expect about {(precursors / PrecursorsPerHour).ToString("N0", CultureInfo.InvariantCulture)} hours of Koina and a file of about {Gb(fileBytes)}. Building it takes about {Gb(heapBytes)} of memory" +
+            (outOfMemory ? $", and this computer has {Gb(freeBytes)} free, so it is likely to fail. " : ". ") +
+            "Fewer proteins, missed cleavages, variable modifications or precursor charges make it smaller.";
+    }
+
+    /// <summary>The least share of target peptides that must have a permuted decoy for a library's decoys to be permuted (<see cref="CannotPermute"/>).</summary>
+    internal const double MinPermutedDecoyShare = 0.8;
+
+    /// <summary>
+    /// Why a library's decoys cannot be permuted under this digestion, or null when they can, asked of up to 200 of the
+    /// proteins. The permuter holds every cleavage site in place, so it refuses a protease whose sites it cannot hold (a "not
+    /// before P" rule, a motif of several residues, semi-specific digestion). One that cleaves at most residues it accepts,
+    /// but with too little left to move: most decoys come out as their targets and are dropped, and an FDR resting on the few
+    /// left would read far too low. The shipped proteases it accepts keep a decoy for 92% of peptides or more.
+    /// </summary>
+    internal static string? CannotPermute(IReadOnlyList<Protein> proteins, DigestionParams digestion)
+    {
+        var sample = proteins.Where((_, i) => i % (proteins.Count / 200 + 1) == 0).ToList();
+        HashSet<string> Peptides(IEnumerable<Protein> from) => from.SelectMany(p => p.Digest(digestion, [], [])).Select(p => p.BaseSequence.Replace('I', 'L')).ToHashSet();
+        try
+        {
+            var permuted = PermutedDecoys(sample, digestion);
+            var targets = Peptides(sample);
+            int decoys = Peptides(permuted).Count(sequence => !targets.Contains(sequence));
+            return decoys >= MinPermutedDecoyShare * targets.Count ? null
+                : $"it cleaves at so many residues that only {decoys} of {targets.Count} peptides sampled have a permuted decoy that is not itself a target.";
+        }
+        catch (MetaMorpheusException e) when (e.InnerException is MzLibException refusal)
+        {
+            return refusal.Message;
+        }
+    }
+
+    /// <summary>
+    /// Predicts a group's library from the proteins and writes it to the path given, so it can be searched again. The call
+    /// blocks for as long as Koina takes (a proteome is tens of minutes). Returns its results.txt line.
+    /// </summary>
+    private string PredictLibrary(string path, string taskId, List<Protein> proteins, RunGroup group, DiaLibraryDecoys decoys, List<Modification> fixedModifications,
+        List<Modification> variableModifications, FragmentIntensityModel intensity, RetentionTimeModel irt)
+    {
+        string fileName = Path.GetFileName(path);
+        Warn(group.Label + PredictedLibraryNotice.Replace(PredictedLibraryFileName, fileName));
         Status($"Predicting a library from {proteins.Count} proteins through Koina (network access required)...", taskId);
-        var entries = PredictLibraryEntries(proteins, CommonParameters, Parameters, fixedModifications, variableModifications, intensity, irt, out var result);
-        string path = Path.Combine(outputFolder, PredictedLibraryFileName);
+        var entries = PredictLibraryEntries(proteins, group.Settings, Parameters, decoys, fixedModifications, variableModifications, intensity, irt, out var result);
         MslLibrary.Save(path, entries);
         FinishedWritingFile(path, new List<string> { taskId });
-        summary = $"Library: {PredictedLibraryFileName}, predicted from the protein databases ({proteins.Count} proteins), complete with targets and decoys: " +
-            $"{result.TargetPrecursors} target and {result.DecoyPrecursors} {Parameters.LibraryDecoys.ToString().ToLowerInvariant()} decoy precursors; " +
+        return $"Library: {fileName}, predicted from the protein databases ({proteins.Count} proteins), complete with targets and decoys: " +
+            $"{result.TargetPrecursors} target and {result.DecoyPrecursors} {decoys.ToString().ToLowerInvariant()} decoy precursors; " +
             $"{intensity.ModelName} and {irt.ModelName} at {HTTP.ModelsURL}, NCE {Parameters.LibraryNce}, charges {string.Join(", ", Parameters.LibraryPrecursorCharges)}; " +
             $"{result.NotPredicted} precursors not predicted, {result.NoFragments} with no fragments, {result.DecoysDroppedAsTargetSequences} decoys dropped as target sequences";
-        return path;
     }
 
     /// <summary>
@@ -520,16 +811,15 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// types and precursor charges (mzLib's), a protease's digestion, and a collision energy above 0. Checked before Koina is
     /// asked, since mzLib's builder would ask for every retention time first and then count each refused input as not predicted.
     /// </summary>
-    /// <param name="fileDissociationTypes">The fragmentation any spectra file sets for itself; one library serves them all.</param>
-    internal static string? PredictionUnsupported(CommonParameters commonParameters, IEnumerable<DissociationType> fileDissociationTypes,
-        DiaLibrarySearchTaskParameters parameters, FragmentIntensityModel intensityModel)
+    /// <param name="commonParameters">The settings of the runs the library is for.</param>
+    internal static string? PredictionUnsupported(CommonParameters commonParameters, DiaLibrarySearchTaskParameters parameters, FragmentIntensityModel intensityModel)
     {
         if (commonParameters.DigestionParams is not DigestionParams)
             return $"the library is digested with a protease, and this search digests with {commonParameters.DigestionParams.DigestionAgent.Name}";
-        var unsupported = fileDissociationTypes.Prepend(commonParameters.DissociationType).Distinct()
-            .Where(d => intensityModel.AllowedFragmentationTypes is { } allowed && !allowed.Contains(d.ToString())).ToList();
-        if (unsupported.Count > 0)
-            return $"{intensityModel.ModelName} predicts {string.Join(" and ", intensityModel.AllowedFragmentationTypes!)} spectra, and this search uses {string.Join(", ", unsupported)}";
+        if (AsksForSeeds((DigestionParams)commonParameters.DigestionParams) || commonParameters.DigestionParams.DigestionAgent.CleavageSpecificity is CleavageSpecificity.SingleN or CleavageSpecificity.SingleC)
+            return $"{commonParameters.DigestionParams.DigestionAgent.Name} digestion gives seeds, open at one end, and a library holds whole peptides";
+        if (intensityModel.AllowedFragmentationTypes is { } allowed && !allowed.Contains(commonParameters.DissociationType.ToString()))
+            return $"{intensityModel.ModelName} predicts {string.Join(" and ", allowed)} spectra, and this search uses {commonParameters.DissociationType}";
         var charges = intensityModel.AllowedPrecursorCharges;
         if (parameters.LibraryPrecursorCharges.Count == 0 || parameters.LibraryPrecursorCharges.Any(z => charges.Count > 0 && !charges.Contains(z)))
             return $"{intensityModel.ModelName} predicts precursor charges {string.Join(", ", charges.Order())}, and LibraryPrecursorCharges is [{string.Join(", ", parameters.LibraryPrecursorCharges)}]";
@@ -548,14 +838,13 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// (<see cref="KoinaInputRejectedException"/>) and any other failure are thrown as they are.
     /// </exception>
     internal static List<MslLibraryEntry> PredictLibraryEntries(IReadOnlyList<Protein> proteins, CommonParameters commonParameters, DiaLibrarySearchTaskParameters parameters,
-        List<Modification> fixedModifications, List<Modification> variableModifications, FragmentIntensityModel intensityModel, RetentionTimeModel irtModel,
+        DiaLibraryDecoys decoys, List<Modification> fixedModifications, List<Modification> variableModifications, FragmentIntensityModel intensityModel, RetentionTimeModel irtModel,
         out MslLibraryBuildResult result)
     {
-        var digestion = (DigestionParams)((DigestionParams)commonParameters.DigestionParams).Clone();
-        digestion.MaxLength = Math.Min(digestion.MaxLength, Math.Min(intensityModel.MaxPeptideLength, irtModel.MaxPeptideLength));
+        var digestion = PredictableDigestion(commonParameters, intensityModel, irtModel);
         var builder = new MslLibraryBuilder(intensityModel, irtModel)
         {
-            DecoyProteins = parameters.LibraryDecoys == DiaLibraryDecoys.Permuted ? targets => PermutedDecoys(targets, digestion) : null
+            DecoyProteins = decoys == DiaLibraryDecoys.Permuted ? targets => PermutedDecoys(targets, digestion) : null
         };
         try
         {
@@ -568,6 +857,14 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             throw new MetaMorpheusException($"The library could not be predicted through Koina ({e.GetType().Name}: {e.Message}). " +
                 $"Predicting a library needs network access to Koina ({HTTP.ModelsURL}); without it, give the search an .msl library.", e);
         }
+    }
+
+    /// <summary>The search's digestion, stopped at the longest peptide both models take.</summary>
+    private static DigestionParams PredictableDigestion(CommonParameters commonParameters, FragmentIntensityModel intensityModel, RetentionTimeModel irtModel)
+    {
+        var digestion = (DigestionParams)((DigestionParams)commonParameters.DigestionParams).Clone();
+        digestion.MaxLength = Math.Min(digestion.MaxLength, Math.Min(intensityModel.MaxPeptideLength, irtModel.MaxPeptideLength));
+        return digestion;
     }
 
     /// <summary>
@@ -592,6 +889,31 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         }
     }
 
+    /// <summary>One group's peptides for protein inference, with the proteins its library records, read while the library is open.</summary>
+    /// <param name="runPath">
+    /// The path given to the stand-in spectral matches. The groups pool every run and nothing is read per run, so any run
+    /// searched will do; the first is used.
+    /// </param>
+    /// <param name="renameDecoys">
+    /// Whether reversed decoy proteins (DECOY_&lt;accession&gt;) take the name a permuted one has, because other libraries of
+    /// the search hold permuted decoys: a target protein then has one decoy protein over every library, not one per kind.
+    /// </param>
+    private DiaPeptideSet PeptideSetOf(List<(DiaPeptideMatch Peptide, DiaPrecursorMatch Precursor, string Run)> peptides, MslLibrary library,
+        CommonParameters settings, string runPath, bool renameDecoys)
+    {
+        string[] Accessions(MslLibraryEntry? entry) => (entry?.ProteinAccession ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries)
+            .Select(a => renameDecoys && entry!.IsDecoy ? EntrapmentAccession.Format(a["DECOY_".Length..], fold: 1, "DECOY") : a).ToArray();
+        var matches = peptides.Select(p => p.Peptide).ToList();
+        // Every entry, seen or not: the groups are fixed by what the library records, before the data
+        if (Parameters.ProteinGroupsFromLibrary)
+            return new DiaPeptideSet(matches, settings, runPath, LibraryProteins: Enumerable.Range(0, library.PrecursorCount)
+                .Select(i => library.GetEntry(i, includeFragments: false)!)
+                .Select(e => new LibraryPeptideProteins(e.FullSequence, e.IsDecoy, Accessions(e))).ToList());
+        var decoyAccessions = peptides.Where(p => p.Peptide.IsDecoy).ToDictionary(p => p.Peptide.FullSequence,
+            p => Accessions(library.GetEntry(p.Precursor.PrecursorIndex, includeFragments: false)));
+        return new DiaPeptideSet(matches, settings, runPath, DecoyAccessionsOf: sequence => decoyAccessions.GetValueOrDefault(sequence));
+    }
+
     /// <summary>
     /// AllDiaProteinGroups.tsv (PLAN D4, "protein group, global"): protein groups inferred from the peptides of every run by
     /// MetaMorpheus's parsimony and picked protein FDR (<see cref="DiaProteinInference"/>), in MetaMorpheus's protein-group
@@ -603,25 +925,10 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// <remarks>
     /// With <see cref="DiaLibrarySearchTaskParameters.ProteinGroupsFromLibrary"/> the groups are fixed from the library instead.
     /// </remarks>
-    /// <param name="runPath">
-    /// The path given to the stand-in spectral matches. The groups pool every run and nothing is read per run, so any run
-    /// searched will do; the first is used.
-    /// </param>
-    private int? WriteProteinGroups(string outputFolder, string taskId, List<(DiaPeptideMatch Peptide, DiaPrecursorMatch Precursor, string Run)> peptides,
-        List<Protein> proteins, MslLibrary library, string runPath, List<Modification> fixedModifications, List<Modification> variableModifications)
+    private int? WriteProteinGroups(string outputFolder, string taskId, List<DiaPeptideSet> sets, DiaProteinInferenceResult inference)
     {
-        Status("Inferring protein groups...", taskId);
-        var decoyAccessions = peptides.Where(p => p.Peptide.IsDecoy).ToDictionary(p => p.Peptide.FullSequence,
-            p => (IReadOnlyList<string>)(library.GetEntry(p.Precursor.PrecursorIndex, includeFragments: false)?.ProteinAccession ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries));
-        // Every entry, seen or not: the groups are fixed by what the library records, before the data
-        var libraryProteins = !Parameters.ProteinGroupsFromLibrary ? null : Enumerable.Range(0, library.PrecursorCount)
-            .Select(i => library.GetEntry(i, includeFragments: false)!)
-            .Select(e => new LibraryPeptideProteins(e.FullSequence, e.IsDecoy, e.ProteinAccession.Split('|', StringSplitOptions.RemoveEmptyEntries))).ToList();
-        var inference = DiaProteinInference.Infer(peptides.Select(p => p.Peptide).ToList(), proteins, CommonParameters, runPath,
-            fixedModifications, variableModifications, decoyAccessionsOf: libraryProteins is not null ? null : sequence => decoyAccessions.GetValueOrDefault(sequence) is { Count: > 0 } a ? a : null,
-            libraryProteins: libraryProteins);
-        int targetPeptides = peptides.Count(p => !p.Peptide.IsDecoy);
-        if (inference.UnmappedTargets > 0 && libraryProteins is not null)
+        int targetPeptides = sets.Sum(set => set.Peptides.Count(p => !p.IsDecoy));
+        if (inference.UnmappedTargets > 0 && Parameters.ProteinGroupsFromLibrary)
         {
             Warn($"{inference.UnmappedTargets} of {targetPeptides} target peptides' library entries name no protein. They are not protein evidence.");
         }
@@ -635,7 +942,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         }
         if (!inference.SpectralMatches.Any(m => m.IsDecoy))
         {
-            Warn($"No decoy peptide names a decoy protein in the library (of {peptides.Count(p => p.Peptide.IsDecoy)} decoy peptides scored), so protein q-values would rest on no decoy evidence; " +
+            Warn($"No decoy peptide names a decoy protein in the library (of {sets.Sum(set => set.Peptides.Count(p => p.IsDecoy))} decoy peptides scored), so protein q-values would rest on no decoy evidence; " +
                 "AllDiaProteinGroups.tsv is not written. Build the library with decoy protein accessions (mzLib's library builder records them).");
             return null;
         }
