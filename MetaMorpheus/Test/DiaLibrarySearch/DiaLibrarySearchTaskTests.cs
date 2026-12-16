@@ -649,6 +649,8 @@ public class DiaLibrarySearchTaskTests
             Is.EquivalentTo(precursorTable.Results.Select(r => (r.FullSequence, r.PrecursorCharge, r.Label, r.ApexScanNumber, Math.Round(r.QValuePrecursorGlobal, 6), Math.Round(r.Score, 3)))));
         Assert.That(precursors.Select(r => r.Score), Is.Ordered.Descending);
 
+        // The synthetic library's m/z are not its sequences' masses, so the precursor seen is held to the library's m/z
+        var libraryMz = precursorTable.Results.ToDictionary(r => (r.FullSequence, r.PrecursorCharge, r.Label), r => r.PrecursorMz);
         foreach (var row in precursors.Where(r => r.DecoyContamTarget == "T"))
         {
             Assert.That(row.Name, Is.EqualTo("Synthetic protein"));
@@ -656,7 +658,7 @@ public class DiaLibrarySearchTaskTests
             Assert.That(row.GeneName, Does.Contain("G" + row.Accession));
             Assert.That(row.StartAndEndResiduesInParentSequence, Is.EqualTo($"[1 to {row.BaseSeq.Length}]"));
             Assert.That(row.MatchedIons, Is.Not.Empty);
-            Assert.That(Math.Abs(double.Parse(row.MassDiffPpm, CultureInfo.InvariantCulture)), Is.LessThan(20));
+            Assert.That(row.PrecursorMz, Is.EqualTo(libraryMz[(row.FullSequence, row.PrecursorCharge, "T")]).Within(0.01), "within the MS1 tolerance");
         }
         var cells = File.ReadLines(Path.Combine(output, "AllDiaPrecursors.psmtsv")).Select(line => line.Split('\t')).ToList();
         Assert.That(cells[0], Is.SupersetOf(EngineLayer.SpectralMatch.GetTabSeparatedHeader().Split('\t')), "the search task's columns");

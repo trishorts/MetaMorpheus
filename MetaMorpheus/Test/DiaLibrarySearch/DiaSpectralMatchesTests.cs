@@ -25,7 +25,7 @@ namespace Test.DiaLibrarySearch;
 public class DiaSpectralMatchesTests
 {
     private const string Sequence = "GLSDAEK";
-    private const double LibraryMz = 367.1849;
+    private static readonly double LibraryMz = new PeptideWithSetModifications(Sequence, []).MonoisotopicMass.ToMz(2);
 
     // Glu-C cuts after E, so the sequence holds one missed cleavage
     private static readonly CommonParameters GluC = new(digestionParams: new DigestionParams("Glu-C"));
@@ -73,6 +73,7 @@ public class DiaSpectralMatchesTests
         var seen = AtApex(ms1ErrorPpm: 3);
         Assert.That((seen.ScanNumber, seen.ScanRetentionTime, seen.ScanExperimentalPeaks, seen.TotalIonCurrent, seen.PrecursorScanNumber), Is.EqualTo((42, 12.5, 4, 125.0, (int?)40)));
         Assert.That(seen.ScanPrecursorMonoisotopicPeakMz, Is.EqualTo(LibraryMz * (1 + 3e-6)).Within(1e-9));
+        Assert.That(seen.PrecursorMassErrorPpm.Single(), Is.EqualTo(3).Within(0.02), "the error MS1 measured");
         Assert.That(AtApex(ms1ErrorPpm: double.NaN).ScanPrecursorMonoisotopicPeakMz, Is.EqualTo(LibraryMz));
         Assert.That(seen.SpectralAngle, Is.InRange(0.5, 1), "against the library's spectrum");
     }
