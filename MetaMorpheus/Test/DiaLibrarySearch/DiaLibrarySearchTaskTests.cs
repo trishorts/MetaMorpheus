@@ -618,6 +618,67 @@ public class DiaLibrarySearchTaskTests
     }
 
     /// <summary>
+    /// Given a protein database, the precursors and peptides are also written in the search task's own format, which mzLib's
+    /// psmtsv reader reads without a warning. The rows are the DIA tables' rows, with the same scores and q-values, and they
+    /// fill what those lack: the protein's name, gene, organism and the peptide's place in it, and the fragments seen at the
+    /// apex scan, whose mass errors are within the search's tolerance. The fragments also fill the protein groups' fragment
+    /// sequence coverage. With no database there are no proteins to list, so neither table is written.
+    /// </summary>
+    [Test]
+    public void GivenAProteinDatabaseTheTaskAlsoWritesTheSearchTasksTables()
+    {
+        // Enough noise that decoys find peaks and are scored, as in a real run
+        var (mzml, library, run) = WriteInputs("searchtables", noisePeaksPerScan: 1500, accessions: true);
+        string folder = Path.GetDirectoryName(mzml)!;
+        string fasta = WriteFasta(Path.Combine(folder, "proteins.fasta"), run.Library.Where(e => !e.IsDecoy));
+        string Search(string name, params string[] databases)
+        {
+            string output = Directory.CreateDirectory(Path.Combine(folder, name, "Task1")).FullName;
+            new DiaLibrarySearchTask().RunTask(output, databases.Select(d => new DbForTask(d, false)).ToList(), [mzml], "Task1");
+            return output;
+        }
+
+        string output = Search("output", library, fasta);
+
+        var precursors = SpectrumMatchTsvReader.ReadPsmTsv(Path.Combine(output, "AllDiaPrecursors.psmtsv"), out var warnings);
+        Assert.That(warnings, Is.Empty);
+        var precursorTable = new DiaPrecursorFile(Path.Combine(output, "AllDiaPrecursors.tsv"));
+        precursorTable.LoadResults();
+        Assert.That(precursorTable.Results.Count, Is.GreaterThan(50));
+        Assert.That(precursors.Select(r => (r.FullSequence, r.PrecursorCharge, r.DecoyContamTarget, r.Ms2ScanNumber, r.QValue, r.Score)),
+            Is.EquivalentTo(precursorTable.Results.Select(r => (r.FullSequence, r.PrecursorCharge, r.Label, r.ApexScanNumber, Math.Round(r.QValuePrecursorGlobal, 6), Math.Round(r.Score, 3)))));
+        Assert.That(precursors.Select(r => r.Score), Is.Ordered.Descending);
+
+        foreach (var row in precursors.Where(r => r.DecoyContamTarget == "T"))
+        {
+            Assert.That(row.Name, Is.EqualTo("Synthetic protein"));
+            Assert.That(row.OrganismName, Is.EqualTo("Synthetic"));
+            Assert.That(row.GeneName, Does.Contain("G" + row.Accession));
+            Assert.That(row.StartAndEndResiduesInParentSequence, Is.EqualTo($"[1 to {row.BaseSeq.Length}]"));
+            Assert.That(row.MatchedIons, Is.Not.Empty);
+            Assert.That(Math.Abs(double.Parse(row.MassDiffPpm, CultureInfo.InvariantCulture)), Is.LessThan(20));
+        }
+        var cells = File.ReadLines(Path.Combine(output, "AllDiaPrecursors.psmtsv")).Select(line => line.Split('\t')).ToList();
+        Assert.That(cells[0], Is.SupersetOf(EngineLayer.SpectralMatch.GetTabSeparatedHeader().Split('\t')), "the search task's columns");
+        int ppm = Array.IndexOf(cells[0], SpectrumMatchFromTsvHeader.MatchedIonMassDiffPpm);
+        var ionErrors = cells.Skip(1).SelectMany(row => Regex.Matches(row[ppm], @":(-?[\d.]+)").Select(m => double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture))).ToList();
+        Assert.That(ionErrors, Is.Not.Empty.And.All.InRange(-20.1, 20.1), "each ion's error is from its own mass");
+
+        var peptides = SpectrumMatchTsvReader.ReadPsmTsv(Path.Combine(output, "AllDiaPeptides.psmtsv"), out warnings);
+        Assert.That(warnings, Is.Empty);
+        var peptideTable = new DiaPeptideFile(Path.Combine(output, "AllDiaPeptides.tsv"));
+        peptideTable.LoadResults();
+        Assert.That(peptides.Select(r => (r.FullSequence, r.PrecursorCharge, r.DecoyContamTarget, r.QValue)),
+            Is.EquivalentTo(peptideTable.Results.Select(r => (r.FullSequence, r.PrecursorCharge, r.Label, Math.Round(r.QValuePeptideGlobal, 6)))));
+
+        var groups = File.ReadLines(Path.Combine(output, "AllDiaProteinGroups.tsv")).Select(line => line.Split('\t')).ToList();
+        int coverage = Array.IndexOf(groups[0], "Fragment Sequence Coverage");
+        Assert.That(groups.Skip(1).Count(row => row[coverage].Any(char.IsUpper)), Is.GreaterThan(groups.Count / 2));
+
+        Assert.That(Directory.GetFiles(Search("libraryOnly", library), "*.psmtsv"), Is.Empty);
+    }
+
+    /// <summary>
     /// With DoParsimony off the task infers no protein groups: it writes no AllDiaProteinGroups.tsv and no protein-group
     /// line in results.txt. The protein databases still load, so contaminants keep their C labels, and the precursor and
     /// peptide tables are the same as with it on.
