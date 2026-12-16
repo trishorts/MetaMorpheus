@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Text;
 using EngineLayer;
 using EngineLayer.DatabaseLoading;
 using EngineLayer.DiaLibrarySearch;
@@ -347,6 +348,10 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         if (!predict && (libraries.Count != 1 || !string.Equals(Path.GetExtension(libraries[0].FilePath), ".msl", StringComparison.OrdinalIgnoreCase)))
             throw new MetaMorpheusException($"A DIA library search needs exactly one .msl library; {libraries.Count} spectral libraries were given.");
 
+        // The manuscript prose names each database by its content, and a library is one
+        foreach (var library in libraries)
+            library.RecordIdentity();
+
         var groups = GroupRuns(currentRawFileList, fileSettingsList, predict);
         if (!predict)
             foreach (var group in groups.Where(g => !g.Settings.DigestionParams.DigestionAgent.Equals(CommonParameters.DigestionParams.DigestionAgent)))
@@ -590,7 +595,55 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             MyTaskResults.AddTaskSummaryText($"{fileName}: skipped. {reason}");
         foreach (string line in librarySummaries)
             MyTaskResults.AddTaskSummaryText(line);
+        ProseCreatedWhileRunning.Append(SearchProse(groups, predict, librarySummaries, proteins, fixedModifications, variableModifications, proteinGroupCount is not null, skipped));
         return MyTaskResults;
+    }
+
+    /// <summary>
+    /// The search for the manuscript prose: the library, the settings, and what the results are held to. The settings are the
+    /// ones each group of runs was searched with, a file's own included, not the task's.
+    /// </summary>
+    private string SearchProse(List<RunGroup> groups, bool predicted, List<string> librarySummaries, List<Protein>? proteins, List<Modification> fixedModifications,
+        List<Modification> variableModifications, bool proteinGroupsWritten, List<(string FileName, string Reason)> skipped)
+    {
+        string threshold = CommonParameters.FilterThreshold.ToString(CultureInfo.InvariantCulture);
+        var prose = new StringBuilder("The data-independent acquisition (DIA) data were searched against a spectral library. ");
+        foreach (string library in librarySummaries)
+            prose.Append(library.TrimEnd('.')).Append(". ");
+
+        prose.Append("The following search settings were used: ");
+        foreach (var group in groups)
+        {
+            prose.Append(group.Label);
+            // With a given library and no proteins nothing is digested: only the lengths are used
+            prose.Append(proteins is null ? LengthProse(group.Settings.DigestionParams)
+                : $"protease = {group.Protease}; " + DigestionProse(group.Settings, fixedModifications, variableModifications));
+            if (predicted)
+                prose.Append($"dissociation type = {group.Settings.DissociationType}; ");
+            var byTolerance = group.Runs.GroupBy(run => (run.Parameters.Ms1TolerancePpm, run.Parameters.FragmentTolerancePpm)).ToList();
+            prose.AppendJoin("; ", byTolerance.Select(runs => $"precursor mass tolerance = {new PpmTolerance(runs.Key.Ms1TolerancePpm)}; product mass tolerance = {new PpmTolerance(runs.Key.FragmentTolerancePpm)}" +
+                (byTolerance.Count == 1 ? "" : $" ({string.Join(", ", runs.Select(run => Path.GetFileName(run.File)))})"))).Append(". ");
+        }
+        if (!predicted && proteins is not null)
+            prose.Append("The library was given, so its precursors do not depend on the digestion settings, which were used for the peptide lengths searched and for protein inference. ");
+        if (proteins is not null)
+            prose.Append($"The combined search database contained {proteins.Count} non-decoy protein entries including {proteins.Count(p => p.IsContaminant)} contaminant sequences. ");
+
+        // DiaIrtSelfCalibration, then mzLib's TargetDecoyRescorer in DiaLibrarySearchEngine
+        prose.Append("Each run's retention times were calibrated onto the library's iRT scale from its own confident identifications. ");
+        prose.Append("Precursors were scored in each run by a classifier trained on that run's targets and decoys. ");
+        // Reported, DiaPrecursorFdr and DiaPeptideFdr; each group of runs is its own pool
+        string together = groups.Count == 1 ? "the runs" : "the runs searched against the same library";
+        prose.Append($"Precursors are reported at a q-value of at most {threshold} both in their run and across {together}, and peptides at a q-value of at most {threshold} across {together}. ");
+        if (proteinGroupsWritten)
+            prose.Append((Parameters.ProteinGroupsFromLibrary ? "Protein groups were fixed from the library" : "Protein groups were inferred by parsimony from the peptides of every run") +
+                $" and are reported at a q-value of at most {threshold}. ");
+        foreach (var (fileName, reason) in skipped)
+            prose.Append($"{fileName} could not be searched: {reason.TrimEnd('.')}. ");
+        if (predicted)
+            prose.Append("Publications using a library predicted with Prosit through Koina should cite Gessulat et al., Nat. Methods 2019, 16, 509-518, https://doi.org/10.1038/s41592-019-0426-7; " +
+                "Gabriel et al., bioRxiv 2025, https://doi.org/10.1101/2025.11.07.687302; and Lautenbacher et al., Nat. Commun. 2025, 16, 9933, https://doi.org/10.1038/s41467-025-64870-5. ");
+        return prose.AppendLine().AppendLine().ToString();
     }
 
     /// <summary>A match's FDR columns when only its q-value is known: no PEP, written as the search task writes one not computed.</summary>
