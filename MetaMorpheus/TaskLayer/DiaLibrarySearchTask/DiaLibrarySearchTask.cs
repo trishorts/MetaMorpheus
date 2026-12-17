@@ -519,7 +519,6 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             }
             sameProtease.Clear();
             openLibraries.Dispose();
-            bestScores = new DiaPrecursorFdr.BestScores();
         }
         if (!anySearched && skipped.Count > 0)
             throw new MetaMorpheusException("No run could be searched. " +
