@@ -329,7 +329,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
                 Settings: SetAllFileSpecificCommonParams(CommonParameters, fileSettings[i], file)))
             .GroupBy(run => (run.Settings.DigestionParams, predict ? run.Settings.DissociationType : default)).ToList();
         return groups.Select(group => new RunGroup(group.Select(run => (run.File, run.Parameters)).ToList(), group.First().Settings, groups.Count == 1))
-            .GroupBy(group => group.Agent).SelectMany(sameProtease => sameProtease).ToList();
+            .ToList();
     }
 
     /// <summary>A run's engine parameters: its file's own product and precursor mass tolerances, where it sets them, over the task's.</summary>
