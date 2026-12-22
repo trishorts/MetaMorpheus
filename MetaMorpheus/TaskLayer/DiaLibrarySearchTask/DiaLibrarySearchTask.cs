@@ -311,6 +311,18 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
                         m.FragmentCorrelations is null ? "" : string.Join(';', m.FragmentCorrelations.Select(r => r.ToString("R", CultureInfo.InvariantCulture))),
                         m.BenchCorrectedAreas is null ? "" : string.Join(';', m.BenchCorrectedAreas.Select(a => a.ToString("R", CultureInfo.InvariantCulture)))));
         }
+        // BENCH BRANCH ONLY (never in a PR): the traces, for DIA-Q10's integration rules (design/Q10_INTEGRATION_2026-12-22.md).
+        // One trace per fragment, "|" between fragments and ";" between scans
+        using (var dump = new StreamWriter(Path.Combine(OutputFolder, "QuantityTraces.tsv")))
+        {
+            static string Trace(double[] trace) => string.Join(';', trace.Select(v => v.ToString("R", CultureInfo.InvariantCulture)));
+            dump.WriteLine("File Name\tFull Sequence\tPrecursor Charge\tApex\tStart\tEnd\tFragment Traces\tMS1 Trace");
+            foreach (var (fileName, matches) in passing)
+                foreach (var m in matches)
+                    if (m.BenchTraces is { } t)
+                        dump.WriteLine(string.Join('\t', fileName, m.FullSequence, m.Charge, t.Apex, t.Start, t.End,
+                            string.Join('|', t.Fragments.Select(Trace)), t.Ms1 is null ? "" : Trace(t.Ms1)));
+        }
         var rows = new List<DiaPrecursorFromTsv>();
         var reported = new HashSet<int>();
         var perRun = new List<string>();

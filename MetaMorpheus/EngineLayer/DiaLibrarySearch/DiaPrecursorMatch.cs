@@ -59,6 +59,9 @@ public sealed record DiaPrecursorMatch(
     /// <summary>BENCH BRANCH ONLY: <see cref="FragmentAreas"/> after DIA-NN's interference correction, for the Q1 screen.</summary>
     public float[]? BenchCorrectedAreas { get; init; }
 
+    /// <summary>BENCH BRANCH ONLY: the traces the quantity was read from (DIA-Q10).</summary>
+    public BenchQuantityTraces? BenchTraces { get; init; }
+
     /// <summary>
     /// The precursor's quantity in this run from its fragments (QuantProject's DEF-DIA-PREC): a value, below the floor, or
     /// nothing looked at, with its floor. The DIA task sets it once every run is in (its QuantifyAcrossRuns); null before.
@@ -150,3 +153,6 @@ public sealed record DiaPrecursorMatch(
         "LibraryIrt",           // the library iRT, DIA-NN's pRT (0 unless LibraryIrtFeature)
     ];
 }
+
+/// <summary>BENCH BRANCH ONLY: fragment and MS1 traces around an apex, with the apex and the peak bounds as indices into them.</summary>
+public sealed record BenchQuantityTraces(int Apex, int Start, int End, double[][] Fragments, double[]? Ms1);

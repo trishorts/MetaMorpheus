@@ -204,6 +204,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 {
                     FragmentAreas = again.FragmentAreas,
                     BenchCorrectedAreas = again.BenchCorrectedAreas,
+                    BenchTraces = again.BenchTraces,
                     FragmentCorrelations = again.FragmentCorrelations,
                     Ms1Quantity = again.Ms1Quantity,
                 };
@@ -890,6 +891,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
 
             // What the quantity across runs is made from, read only for a reported apex (WithQuantities)
             float[]? fragmentAreas = null, fragmentQuantityCorrelations = null, benchCorrectedAreas = null;
+            BenchQuantityTraces? benchTraces = null;
             PrecursorQuantity? ms1Quantity = null;
             if (quantifyApexScan > 0)
             {
@@ -900,6 +902,11 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 fragmentQuantityCorrelations = allCorrelations.Select(r => (float)r).ToArray();
                 // BENCH BRANCH ONLY: the interference-corrected areas too, so one search screens both
                 benchCorrectedAreas = FragmentQuantity.InterferenceCorrectedAreas(traces, peakStart, peakEnd).Select(a => (float)a).ToArray();
+                // BENCH BRANCH ONLY (DIA-Q10): the traces themselves, two scans past the bounds and past apex +-6, so that any
+                // integration rule, its smoothing included, is computed offline
+                int traceFrom = Math.Max(0, Math.Min(apex - 6, peakStart) - 2), traceTo = Math.Min(reachable.Length - 1, Math.Max(apex + 6, peakEnd) + 2);
+                benchTraces = new BenchQuantityTraces(apex - traceFrom, peakStart - traceFrom, peakEnd - traceFrom,
+                    traces.Select(trace => trace[traceFrom..(traceTo + 1)]).ToArray(), ms1Mono?[traceFrom..(traceTo + 1)]);
                 ms1Quantity = FragmentQuantity.Quantify(ms1Mono is null ? double.NaN : FragmentQuantity.Area(ms1Mono, peakStart, peakEnd), QuantityFloor);
             }
 
@@ -921,6 +928,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 FragmentAreas = fragmentAreas,
                 FragmentCorrelations = fragmentQuantityCorrelations,
                 BenchCorrectedAreas = benchCorrectedAreas,
+                BenchTraces = benchTraces,
                 Ms1Quantity = ms1Quantity,
             };
         }
