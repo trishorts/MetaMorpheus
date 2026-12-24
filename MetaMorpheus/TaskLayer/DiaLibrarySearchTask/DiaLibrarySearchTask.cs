@@ -403,6 +403,19 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         var quantified = QuantifyAcrossRuns(passing.Select(run => (IReadOnlyList<DiaPrecursorMatch>)run.Matches).ToList(), parameters);
         for (int i = 0; i < passing.Count; i++)
             passing[i] = (passing[i].FileName, quantified[i], passing[i].Ms1ErrorLimitPpm);
+        // BENCH BRANCH ONLY (never in a PR): the traces, "|" between fragments and ";" between scans. Ions: library index, ion,
+        // library intensity and whether this run's own top fragments held it
+        using (var dump = new StreamWriter(Path.Combine(OutputFolder, "QuantityTraces.tsv")))
+        {
+            static string Trace(double[] trace) => string.Join(';', trace.Select(v => v == 0 ? "0" : v.ToString("G5", CultureInfo.InvariantCulture)));
+            dump.WriteLine("File Name\tFull Sequence\tPrecursor Charge\tApex\tStart\tEnd\tIons\tFragment Traces\tMS1 Traces");
+            foreach (var run in passing)
+                foreach (var m in run.Matches)
+                    if (m.BenchTraces is { } t)
+                        dump.WriteLine(string.Join('\t', run.FileName, m.FullSequence, m.Charge, t.Apex, t.Start, t.End,
+                            string.Join('|', t.Ions.Select(ion => FormattableString.Invariant($"{ion.Index};{ion.Ion.ProductType}{ion.Ion.FragmentNumber}+{ion.Ion.Charge};{ion.Ion.Intensity:G5};{(m.FragmentIndices!.Contains(ion.Index) ? 1 : 0)}"))),
+                            string.Join('|', t.Fragments.Select(Trace)), string.Join('|', t.Ms1.Select(x => x is null ? "" : Trace(x)))));
+        }
         var rows = new List<DiaPrecursorFromTsv>();
         var reported = new HashSet<int>();
         var perRun = new List<string>();

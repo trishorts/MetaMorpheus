@@ -61,6 +61,9 @@ public sealed record DiaPrecursorMatch(
     /// lined up by these before a quantity's fragments are chosen across them. Null is read as 0, 1, 2, ….</summary>
     public int[]? FragmentIndices { get; init; }
 
+    /// <summary>BENCH BRANCH ONLY: the traces around the apex (DIA-Q10).</summary>
+    public BenchQuantityTraces? BenchTraces { get; init; }
+
     /// <summary>
     /// The precursor's quantity in this run from its fragments (QuantProject's DEF-DIA-PREC): a value, below the floor, or
     /// nothing looked at, with its floor. The DIA task sets it once every run is in (its QuantifyAcrossRuns); null before.
@@ -152,3 +155,6 @@ public sealed record DiaPrecursorMatch(
         "LibraryIrt",           // the library iRT, DIA-NN's pRT (0 unless LibraryIrtFeature)
     ];
 }
+
+/// <summary>BENCH BRANCH ONLY: traces around an apex, with the apex and the peak bounds as indices into them; MS1 as M0, M+1, M+2 and the nearest scan's M0.</summary>
+public sealed record BenchQuantityTraces(int Apex, int Start, int End, (int Index, Omics.SpectralMatch.MslSpectralLibrary.MslFragmentIon Ion)[] Ions, double[][] Fragments, double[]?[] Ms1);

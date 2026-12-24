@@ -247,6 +247,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                     FragmentAreas = again.FragmentAreas,
                     FragmentCorrelations = again.FragmentCorrelations,
                     FragmentIndices = again.FragmentIndices,
+                    BenchTraces = again.BenchTraces,
                     Ms1Quantity = again.Ms1Quantity,
                 };
         return quantified;
@@ -931,6 +932,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
 
             // What the quantity across runs is made from, read only for a reported apex (WithQuantities)
             float[]? fragmentAreas = null, fragmentQuantityCorrelations = null;
+            BenchQuantityTraces? benchTraces = null;
             PrecursorQuantity? ms1Quantity = null;
             if (quantifyApexScan > 0)
             {
@@ -939,6 +941,21 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                     : traces.Select(trace => FragmentQuantity.Area(trace, peakStart, peakEnd)).ToArray();
                 fragmentAreas = quantityAreas.Select(a => (float)a).ToArray();
                 fragmentQuantityCorrelations = allCorrelations.Select(r => (float)r).ToArray();
+                // BENCH BRANCH ONLY (DIA-Q10): the traces around the apex, of the same ions in every run (BenchIons)
+                int traceFrom = Math.Max(0, Math.Min(apex - 6, peakStart) - 2), traceTo = Math.Min(reachable.Length - 1, Math.Max(apex + 6, peakEnd) + 2);
+                int[] benchIons = BenchIons(entry);
+                var benchFragments = benchIons.Select(_ => new double[traceTo - traceFrom + 1]).ToArray();
+                for (int k = traceFrom; k <= traceTo; k++)
+                    for (int f = 0; f < benchIons.Length; f++)
+                    {
+                        var spectrum = scans[reachable[k]].MassSpectrum;
+                        int i = FragmentPeakIndex(spectrum, entry.MatchedFragmentIons[benchIons[f]].Mz, tolerance, _parameters.MostIntenseFragmentPeak);
+                        if (i >= 0)
+                            benchFragments[f][k - traceFrom] = spectrum.YArray[i];
+                    }
+                benchTraces = new BenchQuantityTraces(apex - traceFrom, peakStart - traceFrom, peakEnd - traceFrom,
+                    benchIons.Select(i => (i, entry.MatchedFragmentIons[i])).ToArray(), benchFragments,
+                    new[] { ms1Mono, ms1Isotope, ms1Isotope2, ms1MonoNearest }.Select(t => t?[traceFrom..(traceTo + 1)]).ToArray());
                 ms1Quantity = FragmentQuantity.Quantify(ms1MonoNearest is null ? double.NaN : FragmentQuantity.Area(ms1MonoNearest, peakStart, peakEnd), QuantityFloor);
             }
 
@@ -960,9 +977,24 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 FragmentAreas = fragmentAreas,
                 FragmentCorrelations = fragmentQuantityCorrelations,
                 FragmentIndices = fragmentAreas is null ? null : fragmentIndices,
+                BenchTraces = benchTraces,
                 Ms1Quantity = ms1Quantity,
             };
         }
+    }
+
+    /// <summary>
+    /// BENCH BRANCH ONLY: the library ions whose traces are written: every one the fragment rule allows (all of them when fewer
+    /// than 3 are), the 24 strongest by the library's own intensity, never a run's corrected one, so every run writes the same.
+    /// </summary>
+    private int[] BenchIons(MslLibraryEntry entry)
+    {
+        var ions = entry.MatchedFragmentIons;
+        int[] allowed = Enumerable.Range(0, ions.Count).Where(i => IsDiaNnScorable(ions[i], _parameters.FragmentMinimumMz, _parameters.FragmentMinimumResidues,
+            _parameters.FragmentMaximumCharge, entry.ChargeState, _parameters.FragmentChargeBelowPrecursor)).ToArray();
+        if (allowed.Length < 3)
+            allowed = Enumerable.Range(0, ions.Count).ToArray();
+        return allowed.OrderByDescending(i => ions[i].Intensity).ThenBy(i => i).Take(24).Order().ToArray();
     }
 
     /// <summary>
