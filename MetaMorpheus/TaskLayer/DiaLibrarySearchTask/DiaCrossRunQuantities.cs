@@ -2,6 +2,7 @@
 using EngineLayer.DiaLibrarySearch;
 using MassSpectrometry;
 using MathNet.Numerics.Statistics;
+using Microsoft.Win32.SafeHandles;
 using Readers.SpectralLibrary;
 using System;
 using System.Collections.Generic;
@@ -47,7 +48,6 @@ internal sealed class DiaCrossRunQuantities : IDisposable
             _file.Write(MemoryMarshal.AsBytes<float>(match.Traces.Ms1));
             _file.Write(MemoryMarshal.AsBytes<bool>(match.Traces.Scored));
         }
-        _file.Flush();
         _runs.Add((at, minutesPerScan));
         return matches.Select(m => m with { Traces = null }).ToList();
     }
@@ -75,6 +75,7 @@ internal sealed class DiaCrossRunQuantities : IDisposable
         double[] cycles = _runs.Select(run => run.MinutesPerScan).Where(minutes => minutes > 0).ToArray();
         double minutesPerScan = cycles.Length > 0 ? cycles.Median() : 1; // no run has two scans of a window: nothing to move between
         const int signals = CrossRunSignals.FragmentCount;
+        var file = _file.SafeFileHandle; // taking it writes out what is still in memory, so it is taken once, before several threads read
         double[] fragments = new double[apex.Length * signals], ms1 = new double[apex.Length];
         int[] ms1Follows = new int[apex.Length];
         Parallel.For(0, precursors.Length, new ParallelOptions { MaxDegreeOfParallelism = maxThreads }, p =>
@@ -82,7 +83,7 @@ internal sealed class DiaCrossRunQuantities : IDisposable
             var entry = _library.GetEntry(precursors[p])!;
             float[] intensities = DiaLibrarySearchEngine.QuantityIons(entry, _parameters).Select(i => entry.MatchedFragmentIons[i].Intensity).ToArray();
             var traces = Enumerable.Range(0, runs)
-                .Select(r => double.IsNaN(apex[p * runs + r]) ? null : Traces(_runs[r].At[precursors[p]], intensities.Length)).ToArray();
+                .Select(r => double.IsNaN(apex[p * runs + r]) ? null : Traces(file, _runs[r].At[precursors[p]], intensities.Length)).ToArray();
             var read = CrossRunSignals.Read(traces, intensities, times.AsSpan(p * runs, runs), minutesPerScan);
             read.Fragments.CopyTo(fragments, p * runs * signals);
             read.Ms1.CopyTo(ms1, p * runs);
@@ -110,7 +111,7 @@ internal sealed class DiaCrossRunQuantities : IDisposable
     }
 
     /// <summary>One precursor's traces in one run, as <see cref="AddRun"/> wrote them. Several threads may read at once.</summary>
-    private PrecursorTraces Traces(long at, int ions)
+    private static PrecursorTraces Traces(SafeFileHandle file, long at, int ions)
     {
         const int scans = 2 * CrossRunSignals.ScansEachSide + 1;
         var values = new float[(ions + 1) * scans];
@@ -124,7 +125,7 @@ internal sealed class DiaCrossRunQuantities : IDisposable
         {
             while (into.Length > 0)
             {
-                int n = RandomAccess.Read(_file.SafeFileHandle, into, from);
+                int n = RandomAccess.Read(file, into, from);
                 if (n == 0)
                     throw new EndOfStreamException("The DIA search's temporary traces file ends early.");
                 into = into[n..];

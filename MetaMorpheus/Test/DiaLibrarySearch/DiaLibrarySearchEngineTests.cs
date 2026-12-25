@@ -71,6 +71,7 @@ public class DiaLibrarySearchEngineTests
 
         var results = Search(run);
 
+        Assert.That(results.MinutesPerScan, Is.EqualTo(SyntheticDiaRun.CycleMinutes).Within(1e-9));
         var found = results.Matches.Where(m => !m.IsDecoy && m.QValue <= 0.01).Select(m => m.FullSequence).ToHashSet();
         int planted = run.PlantedSequences.Count;
         Assert.That(planted, Is.GreaterThan(100), "the fixture must plant enough precursors to mean something");
@@ -1600,7 +1601,7 @@ public class DiaLibrarySearchEngineTests
     public void AReportableTargetCarriesItsTracesAndMs1Quantity(double threshold)
     {
         var run = SyntheticDiaRun.Build(100, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, withMs1: true, noisePeaksPerScan: 3000);
-        var parameters = new DiaLibrarySearchParameters();
+        var parameters = new DiaLibrarySearchParameters(TopFragmentCount: 5);
         const int side = CrossRunSignals.ScansEachSide;
 
         var matches = Search(run, parameters, new CommonParameters(filterThreshold: threshold));
@@ -1616,7 +1617,8 @@ public class DiaLibrarySearchEngineTests
             int[] ions = DiaLibrarySearchEngine.QuantityIons(entry, parameters);
             Assert.That(match.Traces!.Fragments, Has.Length.EqualTo(ions.Length));
             Assert.That(match.Traces.Apex, Is.EqualTo(side));
-            Assert.That(match.Traces.Scored.Count(s => s), Is.InRange(3, 12));
+            var strongest = ions.OrderByDescending(i => entry.MatchedFragmentIons[i].Intensity).Take(5);
+            Assert.That(ions.Where((_, k) => match.Traces.Scored[k]), Is.EquivalentTo(strongest), "the fragments scored are the library's strongest 5 of 6");
             var apex = run.Scans.Single(s => s.OneBasedScanNumber == match.ApexScanNumber);
             var window = run.Scans.Where(s => s.MsnOrder == 2 && s.IsolationRange.Minimum == apex.IsolationRange.Minimum).OrderBy(s => s.RetentionTime).ToList();
             foreach (int step in new[] { -1, 0, 2 })

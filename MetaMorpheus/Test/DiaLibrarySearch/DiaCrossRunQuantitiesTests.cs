@@ -31,7 +31,7 @@ public class DiaCrossRunQuantitiesTests
     {
         _directory = Path.Combine(TestContext.CurrentContext.TestDirectory, "DiaCrossRunQuantitiesTests");
         Directory.CreateDirectory(_directory);
-        _library = MslLibrary.Load(SyntheticDiaRun.Build(6, entry => !entry.IsDecoy).WriteLibrary(_directory));
+        _library = MslLibrary.Load(SyntheticDiaRun.Build(161, _ => false).WriteLibrary(_directory));
     }
 
     [TearDown]
@@ -134,6 +134,48 @@ public class DiaCrossRunQuantitiesTests
         Assert.That(quantified.Select(run => run[1].Ms2Quantity!.Value.Kind), Is.All.EqualTo(PrecursorQuantityKind.BelowFloor));
         Assert.That(quantified.SelectMany(run => run).Skip(1).Select(m => m.Ms2Quantity!.Value.Value), Is.All.NaN, "never 0");
         Assert.That(quantified.SelectMany(run => run).Select(m => m.Ms2Quantity!.Value.Floor), Is.All.EqualTo(DiaLibrarySearchEngine.QuantityFloor));
+    }
+
+    /// <summary>
+    /// MS1 is believed by its kind. Half the precursors here have an MS1 signal that is another peptide's (its top elsewhere, its
+    /// height at random). The other half's is far better than their fragments, and brings them close to the truth, the same amount
+    /// in every run, all the same. With this many precursors MS1 has a weight, and alone, with no fragment, it is still no value.
+    /// </summary>
+    [Test]
+    public void AnMs1SignalIsWeighedByWhetherItFollowsTheFragments()
+    {
+        const int precursors = 320, runs = 6;
+        var random = new Random(1);
+        float[] Scaled(float[] trace, double log2Error)
+        {
+            float factor = (float)Math.Pow(2, log2Error * MathNet.Numerics.Distributions.Normal.Sample(random, 0, 1));
+            return trace.Select(x => x * factor).ToArray();
+        }
+        DiaPrecursorMatch Noisy(int index)
+        {
+            bool follows = index % 2 == 0;
+            var match = Match(index, 1000);
+            return match with
+            {
+                Traces = match.Traces! with
+                {
+                    Fragments = match.Traces.Fragments.Select(t => Scaled(t, 0.4)).ToArray(),
+                    Ms1 = follows ? Scaled(match.Traces.Ms1, 0.03) : Scaled(Match(index, 1000, peakAt: 4).Traces!.Ms1, 1.5),
+                },
+            };
+        }
+        var silent = Match(precursors, 1000);
+        silent = silent with { Traces = silent.Traces! with { Fragments = silent.Traces.Fragments.Select(t => new float[t.Length]).ToArray() } };
+
+        var quantified = Quantify(Enumerable.Range(0, runs).Select(_ => Enumerable.Range(0, precursors).Select(Noisy).Append(silent).ToList()).ToArray());
+
+        double[] errors = Enumerable.Range(0, precursors / 2).SelectMany(k =>
+        {
+            double[] logs = quantified.Select(run => Math.Log2(Value(run[2 * k]))).ToArray();
+            return logs.Select(x => Math.Abs(x - logs.Average()));
+        }).Order().ToArray();
+        Assert.That(errors[errors.Length / 2], Is.LessThan(0.05));
+        Assert.That(quantified.Select(run => run[precursors].Ms2Quantity!.Value.Kind), Is.All.EqualTo(PrecursorQuantityKind.BelowFloor));
     }
 
     /// <summary>The traces' file is in the folder while the runs are read, and gone afterwards. Runs added and runs reported must agree.</summary>

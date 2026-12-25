@@ -285,15 +285,17 @@ public class DiaLibrarySearchTaskTests
     {
         string folder = Path.Combine(_directory, "tworuns");
         Directory.CreateDirectory(folder);
-        string WriteRun(string name, Func<Omics.SpectralMatch.MslSpectralLibrary.MslLibraryEntry, bool> plant, out SyntheticDiaRun run)
+        string WriteRun(string name, Func<Omics.SpectralMatch.MslSpectralLibrary.MslLibraryEntry, bool> plant, Func<Omics.SpectralMatch.MslSpectralLibrary.MslLibraryEntry, double> abundance, out SyntheticDiaRun run)
         {
-            run = SyntheticDiaRun.Build(300, plant, withMs1: true, noisePeaksPerScan: 1500);
+            run = SyntheticDiaRun.Build(300, plant, withMs1: true, noisePeaksPerScan: 1500, abundance: abundance);
             string mzml = Path.Combine(folder, name + ".mzML");
             MzmlMethods.CreateAndWriteMyMzmlWithCalibratedSpectra(new GenericMsDataFile(AsWritten(run.Scans), new SourceFile("no nativeID format", "mzML format", null, null, null)), mzml, false);
             return mzml;
         }
-        string a = WriteRun("runA", e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0, out var runA);
-        string b = WriteRun("runB", e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 3) != 0, out _);
+        string a = WriteRun("runA", e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0, e => SyntheticDiaRun.Bucket(e, 3) == 0 ? 0.02 : 1, out var runA);
+        // Four decoys elute weakly in run B, so that some of its targets pass there and not over both runs
+        int decoys = 0;
+        string b = WriteRun("runB", e => e.IsDecoy ? decoys++ < 4 : SyntheticDiaRun.Bucket(e, 3) != 0, e => e.IsDecoy ? 0.03 : 1, out _);
         string library = runA.WriteLibrary(folder);
         string output = Path.Combine(folder, "output", "Task1");
         Directory.CreateDirectory(output);
@@ -319,7 +321,8 @@ public class DiaLibrarySearchTaskTests
             .SelectMany(r => r.Item2.Where(m => !m.IsDecoy && m.QValue <= 0.01 && global[m.PrecursorIndex] <= 0.01)
                 .Select(m => (File: r.Item1, m.FullSequence, m.Charge, Run: m.QValue, Global: global[m.PrecursorIndex])))
             .ToList();
-        Assert.That(table.Results.Select(r => (File: r.FileName, r.FullSequence, Charge: r.PrecursorCharge, Run: r.QValuePrecursorRun, Global: r.QValuePrecursorGlobal)),
+        Assert.That(byRun[1].Any(m => !m.IsDecoy && m.QValue <= 0.01 && global[m.PrecursorIndex] > 0.01), "some pass run B and are not reported");
+        Assert.That(table.Results.Where(r => r.Label == "T").Select(r => (File: r.FileName, r.FullSequence, Charge: r.PrecursorCharge, Run: r.QValuePrecursorRun, Global: r.QValuePrecursorGlobal)),
             Is.EquivalentTo(expected));
         Assert.That(table.Results.Any(r => r.QValuePrecursorGlobal != r.QValuePrecursorRun), "the global level is not the run's");
 
