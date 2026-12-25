@@ -63,6 +63,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
     // The run's MS1 peaks, indexed once with FlashLFQ's indexer; null when the run has no MS1 scans
     private FlashLFQ.PeakIndexingEngine? _ms1Index;
     private double[] _ms1Rts = [];
+    private MsDataScan[] _ms1Scans = [];
 
     /// <summary>Each MS2 scan's noise level, sorted for once rather than for every candidate peak that peaks in it.</summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<MsDataScan, double> _noiseByScan = new(ReferenceEqualityComparer.Instance);
@@ -142,6 +143,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         var ms1Scans = _scans.Where(scan => scan.MsnOrder == 1).OrderBy(scan => scan.RetentionTime).ToArray();
         _ms1Index = ms1Scans.Length > 0 ? FlashLFQ.PeakIndexingEngine.InitializeIndexingEngine(ms1Scans) : null;
         _ms1Rts = ms1Scans.Select(scan => scan.RetentionTime).ToArray();
+        _ms1Scans = ms1Scans;
         // One work item per (window, candidate), scored in parallel; results are gathered in work-item order, so the
         // output does not depend on the thread count
         var windows = IsolationWindows(_scans);
@@ -1426,7 +1428,8 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 _parameters.FragmentTolerancePpm, _parameters.ApexHalfWidthScans, _parameters.MostIntenseFragmentPeak, _parameters.TopFragmentCount, _parameters.ClassifierSeed, CommonParameters.MaxThreadsToUsePerFile, Status,
                 _parameters.PeptidoformEvidence ? DiaNeighbourEvidence.PeptidoformRtCycles * cycleMinutes : null,
                 _parameters.ProteinSupport ? index => _library.GetEntry(index, includeFragments: false) is { } entry ? (entry.ProteinAccession, entry.BaseSequence) : null : null,
-                _parameters.ProteinKey);
+                _parameters.ProteinKey,
+                _parameters.MobilityPeaks is null ? null : MobilityColumns(windowScans));
             Status($"timing: neighbour evidence over {matches.Count} precursors  [{neighbourClock.Elapsed:mm\\:ss\\.f}]");
         }
 
@@ -1446,6 +1449,33 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         var assigned = targets.Select((m, i) => m with { QValue = qValues[i] }).ToList();
         assigned.AddRange(matches.Where(m => m.IsDecoy));
         return assigned;
+    }
+
+    /// <summary>
+    /// Reads a match's <see cref="DiaMobilityAgreement"/> columns at its apex: its window's apex scan and the MS1 scan nearest
+    /// it, each with the one before and the one after.
+    /// </summary>
+    private Func<DiaPrecursorMatch, double[]?> MobilityColumns(MsDataScan[][] windowScans)
+    {
+        var placeOfScan = new Dictionary<int, (int Window, int Scan)>();
+        for (int w = 0; w < windowScans.Length; w++)
+            for (int s = 0; s < windowScans[w].Length; s++)
+                placeOfScan[windowScans[w][s].OneBasedScanNumber] = (w, s);
+        List<MobilityPeaks> Around(MsDataScan[] scans, int at) => Enumerable.Range(at - 1, 3).Where(s => s >= 0 && s < scans.Length)
+            .Select(s => _parameters.MobilityPeaks!(scans[s].OneBasedScanNumber)).OfType<MobilityPeaks>().ToList();
+        return match =>
+        {
+            if (!placeOfScan.TryGetValue(match.ApexScanNumber, out var apex) || _library.GetEntry(match.PrecursorIndex) is not { } entry)
+                return null;
+            var ms2 = Around(windowScans[apex.Window], apex.Scan);
+            if (ms2.Count == 0)
+                return null;
+            var ms1 = _ms1Scans.Length > 0 ? Around(_ms1Scans, NearestMs1(match.ApexRt.Value)) : [];
+            double[] isotopes = Enumerable.Range(0, DiaMobilityAgreement.IsotopeCount)
+                .Select(k => Ms1Target(match.PrecursorMz + k * 1.0033548 / Math.Max(1, match.Charge), match.ApexRt.Value)).ToArray();
+            return DiaMobilityAgreement.Measure(ScoredIons(entry).Take(DiaMobilityAgreement.FragmentCount).Select(f => f.Mz).ToArray(),
+                _parameters.FragmentTolerancePpm, ms2, isotopes, Ms1Tolerance.Value, ms1);
+        };
     }
 
     /// <summary>

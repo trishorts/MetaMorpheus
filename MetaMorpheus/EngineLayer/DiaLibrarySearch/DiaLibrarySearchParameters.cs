@@ -267,6 +267,13 @@ namespace EngineLayer.DiaLibrarySearch;
 /// benchmark maps each entrapment's accession to its owner target's, so it gets the support a false hit in a random,
 /// sometimes present, protein would.
 /// </param>
+/// <param name="MobilityPeaks">
+/// With <see cref="NeighbourEvidence"/>: a scan's peaks with their ion mobility, by its one-based number, or null for a scan
+/// without. The neighbour trees then also see whether a precursor and its fragments share one mobility
+/// (<see cref="DiaMobilityAgreement"/>). Every other step reads the run's own scans, summed over mobility. Null, the default,
+/// leaves the columns out, and so does a run in which no scan has mobility.
+/// It is called from several threads at once.
+/// </param>
 public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20, double IrtHalfWindow = 20,
     int TopFragmentCount = 12, int ApexHalfWidthScans = 3, int PrecursorSampleStride = 1, int MaxApexCandidates = 30, double ClassifierTrainingQValue = 0.01,
     StatisticalModels.RescoreModel ClassifierModel = StatisticalModels.RescoreModel.NeuralNetworkEnsemble,
@@ -329,7 +336,8 @@ public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20
     int? CandidateApexSpacingScans = 2,
     bool PeptidoformEvidence = true,
     bool ProteinSupport = true,
-    Func<string, string>? ProteinKey = null)
+    Func<string, string>? ProteinKey = null,
+    Func<int, MobilityPeaks?>? MobilityPeaks = null)
 {
     /// <summary>
     /// The MS1 tolerance a search uses: <see cref="Ms1ToleranceSpreadMultiple"/> times the calibrated offset's residual
