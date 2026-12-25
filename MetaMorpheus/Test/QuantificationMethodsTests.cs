@@ -75,8 +75,8 @@ namespace Test
         }
 
         /// <summary>
-        /// A DIA search's section says what its defaults do: which fragments are summed, that the sum is neither corrected for
-        /// interference nor of one set of fragments in every file, what the MS1 quantity is, and what each blank means, counted.
+        /// A DIA search's section says what its defaults do: that a quantity is estimated over every file, where on the peak, from
+        /// which fragments and on what scale, what the MS1 quantity is, and what each blank means, counted.
         /// </summary>
         [Test]
         public static void ADiaSearchSaysHowItsPrecursorsWereQuantified()
@@ -88,29 +88,24 @@ namespace Test
             Assert.That(text, Does.Contain("**Samples.** No experimental design is read: each of the 2 spectra files is its own sample."));
             Assert.That(text, Does.Contain("**The library.** Predicted by this search from the protein databases."));
             Assert.That(text, Does.Contain("6 target precursor rows at a q-value of at most 0.01, both in the file and across the files searched together. Contaminants are quantified and written."));
-            Assert.That(text, Does.Contain("The fragments are the library's most intense, 12 at most, by the library's intensities as adjusted to that file, from those between m/z 200 and 1800 with at least 3 residues"));
+            Assert.That(text, Does.Contain("estimated from its fragments and its MS1 signal in every file together, so it can change when files are added or left out."));
+            Assert.That(text, Does.Contain("**The fragments** are the same in every file: the 12 most often among the files' own top 12."));
             Assert.That(text, Does.Contain("the most intense peak within the file's fragment tolerance"));
-            Assert.That(text, Does.Contain("It is intensity times scans, not time"));
-            Assert.That(text, Does.Contain("Nothing is corrected for interference").And.Contain("a precursor's sums in two files need not hold the same ones."));
-            Assert.That(text, Does.Contain("nothing rose above the floor (0)").And.Contain("fewer than 3 fragments"));
+            Assert.That(text, Does.Contain("times scans and not time").And.Contain("Compare one precursor between files, not one precursor with another."));
+            Assert.That(text, Does.Contain("nothing rose above the floor (0)"));
             Assert.That(text, Does.Contain("`Quantity State` holds 3 `Value`, 2 `BelowFloor` and 1 `NotLooked`; `MS1 Quantity State` holds 1 `Value`, 1 `BelowFloor` and 4 `NotLooked`."));
-            Assert.That(text, Does.Contain("1. Solntsev, S. K.;").And.Not.Contain("Demichev"));
+            Assert.That(text, Does.Contain("1. Solntsev, S. K.;").And.Not.Contain("{"));
             Assert.That(Dia(library: "mine.msl", contaminantsWritten: false), Does.Contain("`mine.msl`, given to the search.").And.Contain("Contaminants are left out."));
         }
 
-        /// <summary>A search whose settings choose, gate or correct the fragments says so, and cites the method it took.</summary>
+        /// <summary>A search whose settings read the fragments otherwise says so.</summary>
         [Test]
         public static void ADiaSearchSaysTheFragmentRuleItUsed()
         {
-            string text = Dia(new DiaLibrarySearchParameters(TopFragmentCount: 10, QuantityFragmentCount: 6, QuantityCorrelationGate: 0.5, QuantityInterferenceCorrection: true, MostIntenseFragmentPeak: false,
-                DiaNnFragmentFilter: false));
+            string text = Dia(new DiaLibrarySearchParameters(TopFragmentCount: 10, MostIntenseFragmentPeak: false));
 
-            Assert.That(text, Does.Contain("most intense, 10 at most, by the library's intensities as adjusted to that file. In each"));
+            Assert.That(text, Does.Contain("the 12 most often among the files' own top 10."));
             Assert.That(text, Does.Contain("the peak nearest its m/z within"));
-            Assert.That(text, Does.Contain("Each trace was first corrected for interference, by DIA-NN's method [2]."));
-            Assert.That(text, Does.Contain("The sum is of the 6 fragments that follow the elution profile best on average over the files, chosen once for every file, as DIA-NN does [2], " +
-                "leaving out, in each file, any that correlates with the profile below 0.5."));
-            Assert.That(text, Does.Contain("\n2. Demichev, V.;"));
         }
 
         [Test]

@@ -41,13 +41,6 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
     /// <summary>Tight co-elution counts only peaks within this fraction of the fragment tolerance (DIA-NN uses 0.45).</summary>
     private const double TightToleranceFraction = 0.45;
 
-    /// <summary>
-    /// The run q-value a target must pass to be read for its quantity (<see cref="DiaPrecursorMatch.FragmentAreas"/>), or the
-    /// search's reporting threshold (CommonParameters.FilterThreshold) when that is looser, so the runs a precursor's
-    /// fragments are chosen over are never fewer than those it is reported in.
-    /// </summary>
-    public const double QuantityQValue = 0.05;
-
     /// <summary>The floor every quantity is judged against (mzLib's FragmentQuantity): 0, so only silence is below it.</summary>
     public const double QuantityFloor = 0;
 
@@ -203,14 +196,14 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         var peptides = DiaPeptideFdr.Assign(matches);
         Status($"timing: search done  [{stage.Elapsed:mm\\:ss\\.f}]");
         Status("Done.");
-        return new DiaLibrarySearchResults(this, matches, peptides) { RemovedAsInterference = removed, LosingCandidates = losing };
+        return new DiaLibrarySearchResults(this, matches, peptides) { RemovedAsInterference = removed, LosingCandidates = losing, MinutesPerScan = cycleMinutes };
     }
 
     /// <summary>
-    /// Each target passing <see cref="QuantityQValue"/>, read again at the apex it was chosen at for what its quantity is made
-    /// from (<see cref="DiaPrecursorMatch.FragmentAreas"/>, <see cref="DiaPrecursorMatch.FragmentCorrelations"/> and
-    /// <see cref="DiaPrecursorMatch.Ms1Quantity"/>), from the scans the run already holds. Every candidate carrying them would
-    /// hold tens of millions of arrays, so they are read only now, and no score or q-value changes.
+    /// Each target the search can report (CommonParameters.FilterThreshold), read again at the apex it was chosen at for what its
+    /// quantity is made from (<see cref="DiaPrecursorMatch.Traces"/> and <see cref="DiaPrecursorMatch.Ms1Quantity"/>), from the
+    /// scans the run already holds. Every candidate carrying them would hold tens of millions of arrays, so they are read only
+    /// now, and no score or q-value changes.
     /// </summary>
     private List<DiaPrecursorMatch> WithQuantities(List<DiaPrecursorMatch> matches, IReadOnlyList<(MsDataScan[] Scans, double[] ScanIrts)> windows,
         PpmTolerance tolerance)
@@ -220,8 +213,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         for (int w = 0; w < windows.Count; w++)
             foreach (var scan in windows[w].Scans)
                 windowOfScan[scan.OneBasedScanNumber] = w;
-        double readQValue = Math.Max(QuantityQValue, CommonParameters.FilterThreshold);
-        int[] toRead = Enumerable.Range(0, matches.Count).Where(i => !matches[i].IsDecoy && matches[i].QValue <= readQValue).ToArray();
+        int[] toRead = Enumerable.Range(0, matches.Count).Where(i => !matches[i].IsDecoy && matches[i].QValue <= CommonParameters.FilterThreshold).ToArray();
         var read = new DiaPrecursorMatch?[toRead.Length];
         System.Threading.Tasks.Parallel.For(0, toRead.Length,
             new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = CommonParameters.MaxThreadsToUsePerFile },
@@ -244,9 +236,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
             if (read[k] is { } again)
                 quantified[toRead[k]] = matches[toRead[k]] with
                 {
-                    FragmentAreas = again.FragmentAreas,
-                    FragmentCorrelations = again.FragmentCorrelations,
-                    FragmentIndices = again.FragmentIndices,
+                    Traces = again.Traces,
                     Ms1Quantity = again.Ms1Quantity,
                 };
         return quantified;
@@ -930,15 +920,11 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
             ];
 
             // What the quantity across runs is made from, read only for a reported apex (WithQuantities)
-            float[]? fragmentAreas = null, fragmentQuantityCorrelations = null;
+            PrecursorTraces? quantityTraces = null;
             PrecursorQuantity? ms1Quantity = null;
             if (quantifyApexScan > 0)
             {
-                double[] quantityAreas = _parameters.QuantityInterferenceCorrection
-                    ? FragmentQuantity.InterferenceCorrectedAreas(traces, peakStart, peakEnd)
-                    : traces.Select(trace => FragmentQuantity.Area(trace, peakStart, peakEnd)).ToArray();
-                fragmentAreas = quantityAreas.Select(a => (float)a).ToArray();
-                fragmentQuantityCorrelations = allCorrelations.Select(r => (float)r).ToArray();
+                quantityTraces = QuantityTraces(entry, scans, reachable, apex, ms1Mono, fragmentIndices, tolerance);
                 ms1Quantity = FragmentQuantity.Quantify(ms1MonoNearest is null ? double.NaN : FragmentQuantity.Area(ms1MonoNearest, peakStart, peakEnd), QuantityFloor);
             }
 
@@ -957,12 +943,49 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
             {
                 Ms1ApexErrorPpm = ms1ApexSignedErrorPpm,
                 ApexScanNumber = scans[reachable[apex]].OneBasedScanNumber,
-                FragmentAreas = fragmentAreas,
-                FragmentCorrelations = fragmentQuantityCorrelations,
-                FragmentIndices = fragmentAreas is null ? null : fragmentIndices,
+                Traces = quantityTraces,
                 Ms1Quantity = ms1Quantity,
             };
         }
+    }
+
+    /// <summary>The most library fragments whose traces a quantity is chosen from (<see cref="QuantityIons"/>).</summary>
+    private const int MostQuantityIons = 24;
+
+    /// <summary>
+    /// The library fragments a precursor's quantity is chosen from, as ascending indices into the entry: the most intense by the
+    /// library itself, never as a run's calibration adjusts them, so every run gives the same ones.
+    /// </summary>
+    public static int[] QuantityIons(MslLibraryEntry entry, DiaLibrarySearchParameters parameters)
+    {
+        var ions = entry.MatchedFragmentIons;
+        int[] all = Enumerable.Range(0, ions.Count).ToArray();
+        int[] scorable = !parameters.DiaNnFragmentFilter ? all : all.Where(i => IsDiaNnScorable(ions[i], parameters.FragmentMinimumMz,
+            parameters.FragmentMinimumResidues, parameters.FragmentMaximumCharge, entry.ChargeState, parameters.FragmentChargeBelowPrecursor)).ToArray();
+        return (scorable.Length < 3 ? all : scorable).OrderByDescending(i => ions[i].Intensity).ThenBy(i => i).Take(MostQuantityIons).Order().ToArray();
+    }
+
+    /// <summary>The traces of <see cref="QuantityIons"/> and of MS1, <see cref="CrossRunSignals.ScansEachSide"/> scans either side
+    /// of the apex, 0 beyond the scans within reach.</summary>
+    private PrecursorTraces QuantityTraces(MslLibraryEntry entry, MsDataScan[] scans, int[] reachable, int apex, double[]? ms1, int[] scoredIons,
+        PpmTolerance tolerance)
+    {
+        const int side = CrossRunSignals.ScansEachSide;
+        int[] ions = QuantityIons(entry, _parameters);
+        var fragments = ions.Select(_ => new float[2 * side + 1]).ToArray();
+        var ms1Trace = new float[2 * side + 1];
+        for (int k = Math.Max(0, apex - side); k <= Math.Min(reachable.Length - 1, apex + side); k++)
+        {
+            var spectrum = scans[reachable[k]].MassSpectrum;
+            for (int f = 0; f < ions.Length; f++)
+            {
+                int i = FragmentPeakIndex(spectrum, entry.MatchedFragmentIons[ions[f]].Mz, tolerance, _parameters.MostIntenseFragmentPeak);
+                if (i >= 0)
+                    fragments[f][k - apex + side] = (float)spectrum.YArray[i];
+            }
+            ms1Trace[k - apex + side] = (float)(ms1?[k] ?? 0);
+        }
+        return new PrecursorTraces(fragments, ms1Trace, side, ions.Select(i => scoredIons.Contains(i)).ToArray());
     }
 
     /// <summary>
@@ -1502,6 +1525,9 @@ public class DiaLibrarySearchResults(DiaLibrarySearchEngine engine, List<DiaPrec
     public List<DiaPrecursorMatch> Matches { get; init; } = matches;
 
     public List<DiaPeptideMatch> Peptides { get; init; } = peptides;
+
+    /// <summary>Minutes from one MS2 scan of a window to the next; 0 when no window has two.</summary>
+    public double MinutesPerScan { get; init; }
 
     /// <summary>
     /// Matches dropped by interference removal (<see cref="DiaInterferenceRemoval"/>): explained by a better co-eluting

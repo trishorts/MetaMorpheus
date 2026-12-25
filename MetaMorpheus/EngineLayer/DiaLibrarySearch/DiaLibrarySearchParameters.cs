@@ -209,21 +209,9 @@ namespace EngineLayer.DiaLibrarySearch;
 /// </param>
 /// <param name="ClassifierModel">The model the rescorer fits in each fold: a linear discriminant, or a small neural-network ensemble (DIA-NN's approach).</param>
 /// <param name="QuantifyPrecursors">
-/// Each target passing a run q-value of <see cref="DiaLibrarySearchEngine.QuantityQValue"/> is read again at its apex for what
-/// its quantity is made from: each scored fragment's area within the peak and its correlation with the elution profile, and
-/// its MS1 quantity. The task then quantifies it across runs. Calibration turns it off.
-/// </param>
-/// <param name="QuantityFragmentCount">
-/// How many fragments a precursor's quantity sums, chosen once over the runs it passed in by their mean correlation (mzLib's
-/// FragmentQuantity.SelectAcrossRuns), at least FragmentQuantity.MinimumFragments. Null sums every scored fragment, as
-/// MetaMorpheus 1.1.16 did.
-/// </param>
-/// <param name="QuantityCorrelationGate">
-/// In each run, a chosen fragment whose correlation with the elution profile is below this counts as not measured there.
-/// From 0 to 1; 0 keeps every one.
-/// </param>
-/// <param name="QuantityInterferenceCorrection">
-/// Fragment areas after DIA-NN's interference correction (FragmentQuantity.InterferenceCorrectedAreas), rather than plain.
+/// Each target that can be reported is read again at its apex for what its quantity is made from: its fragment and MS1 traces
+/// there (<see cref="DiaPrecursorMatch.Traces"/>), and its MS1 quantity. The task then quantifies it across runs. Calibration
+/// turns it off.
 /// </param>
 /// <param name="Ms1InterpolatedTraces">
 /// Read the precursor's MS1 traces at each MS2 scan's time by interpolating linearly between the MS1 scans either side,
@@ -322,9 +310,6 @@ public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20
     DiaFragmentIntensityModel? FragmentIntensities = null,
     DiaIrtCompositionModel? IrtComposition = null,
     bool QuantifyPrecursors = true,
-    int? QuantityFragmentCount = null,
-    double QuantityCorrelationGate = 0,
-    bool QuantityInterferenceCorrection = false,
     bool Ms1InterpolatedTraces = true,
     int? CandidateApexSpacingScans = 2,
     bool PeptidoformEvidence = true,
@@ -429,28 +414,4 @@ public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20
 
     private static int Positive(int stride) => stride >= 1 ? stride
         : throw new ArgumentOutOfRangeException(nameof(PrecursorSampleStride), stride, "The precursor sample stride must be at least 1.");
-
-    private readonly int? _quantityFragmentCount = FragmentCount(QuantityFragmentCount);
-
-    /// <exception cref="ArgumentOutOfRangeException">Fewer than FragmentQuantity.MinimumFragments.</exception>
-    public int? QuantityFragmentCount
-    {
-        get => _quantityFragmentCount;
-        init => _quantityFragmentCount = FragmentCount(value);
-    }
-
-    private readonly double _quantityCorrelationGate = Gate(QuantityCorrelationGate);
-
-    /// <exception cref="ArgumentOutOfRangeException">Outside 0 to 1, or NaN.</exception>
-    public double QuantityCorrelationGate
-    {
-        get => _quantityCorrelationGate;
-        init => _quantityCorrelationGate = Gate(value);
-    }
-
-    private static int? FragmentCount(int? count) => count is null or >= FragmentQuantity.MinimumFragments ? count
-        : throw new ArgumentOutOfRangeException(nameof(QuantityFragmentCount), count, $"A quantity is read from at least {FragmentQuantity.MinimumFragments} fragments.");
-
-    private static double Gate(double gate) => gate is >= 0 and <= 1 ? gate
-        : throw new ArgumentOutOfRangeException(nameof(QuantityCorrelationGate), gate, "A correlation gate is from 0 to 1.");
 }

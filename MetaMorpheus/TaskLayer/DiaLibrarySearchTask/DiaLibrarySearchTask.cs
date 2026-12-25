@@ -204,53 +204,8 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         double qValueThreshold) =>
         runPassing.Where(m => globalQValues[m.PrecursorIndex] <= qValueThreshold).ToList();
 
-    /// <summary>
-    /// Each run's passing targets with their quantity (<see cref="DiaPrecursorMatch.Ms2Quantity"/>), from one set of fragments
-    /// per precursor chosen over every run given: mzLib's FragmentQuantity.SelectAcrossRuns picks the
-    /// <see cref="DiaLibrarySearchParameters.QuantityFragmentCount"/> with the highest mean correlation (every scored fragment
-    /// when null), and FragmentQuantity.Quantify sums them in each run, a fragment correlating below
-    /// <see cref="DiaLibrarySearchParameters.QuantityCorrelationGate"/> there counting as not measured. A target the engine
-    /// did not read for its quantity is nothing looked at. Each run scores its own top fragments, so the runs are lined up by
-    /// library ion (<see cref="DiaPrecursorMatch.FragmentIndices"/>) over every ion any of them scored, an ion a run did not
-    /// score being not measured there.
-    /// </summary>
-    public static List<List<DiaPrecursorMatch>> QuantifyAcrossRuns(IReadOnlyList<IReadOnlyList<DiaPrecursorMatch>> runs,
-        DiaLibrarySearchParameters parameters)
-    {
-        var selected = runs.SelectMany(run => run).Where(m => m.FragmentCorrelations is not null).GroupBy(m => m.PrecursorIndex)
-            .ToDictionary(precursor => precursor.Key, precursor =>
-            {
-                int[] ions = precursor.SelectMany(IonsOf).Distinct().Order().ToArray();
-                var correlations = precursor.Select(m => ByIon(m.FragmentCorrelations!, IonsOf(m), ions)).ToList();
-                return (Ions: ions, Chosen: FragmentQuantity.SelectAcrossRuns(correlations, Math.Min(parameters.QuantityFragmentCount ?? ions.Length, ions.Length)));
-            });
-        return runs.Select(run => run.Select(m => m with
-        {
-            Ms2Quantity = m.FragmentAreas is { } areas && m.FragmentCorrelations is { } correlations
-                ? FragmentQuantity.Quantify(ByIon(Gated(areas, correlations, parameters.QuantityCorrelationGate), IonsOf(m), selected[m.PrecursorIndex].Ions),
-                    selected[m.PrecursorIndex].Chosen, DiaLibrarySearchEngine.QuantityFloor)
-                : NotLooked,
-        }).ToList()).ToList();
-    }
-
-    /// <summary>The library ions a match's fragment arrays are in the order of.</summary>
-    private static int[] IonsOf(DiaPrecursorMatch match) => match.FragmentIndices ?? Enumerable.Range(0, match.FragmentCorrelations!.Length).ToArray();
-
-    /// <summary>One run's values placed at their ions among <paramref name="allIons"/> (ascending); NaN at an ion it did not score.</summary>
-    private static float[] ByIon(float[] values, int[] ions, int[] allIons)
-    {
-        var byIon = Enumerable.Repeat(float.NaN, allIons.Length).ToArray();
-        for (int f = 0; f < ions.Length; f++)
-            byIon[Array.BinarySearch(allIons, ions[f])] = values[f];
-        return byIon;
-    }
-
     /// <summary>The quantity of a match never read for one: nothing looked at.</summary>
     private static readonly PrecursorQuantity NotLooked = new(double.NaN, PrecursorQuantityKind.NotLooked, DiaLibrarySearchEngine.QuantityFloor);
-
-    /// <summary>The areas, with each fragment correlating below the gate in this run as not measured (NaN).</summary>
-    private static float[] Gated(float[] areas, float[] correlations, double gate) =>
-        gate <= 0 ? areas : areas.Select((area, f) => correlations[f] < gate ? float.NaN : area).ToArray();
 
     /// <summary>
     /// The decoy precursors at or below the q-value threshold, each with its run q-value. The engine gives decoys none, so it
@@ -340,6 +295,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
 
         // Each run's targets passing its own q-value, kept until every run is in and the global q-values are known
         var passing = new List<(string FileName, List<DiaPrecursorMatch> Matches, double Ms1ErrorLimitPpm)>();
+        using var quantities = new DiaCrossRunQuantities(OutputFolder, library, parameters);
         var bestScores = new DiaPrecursorFdr.BestScores();
         var bestPeptides = new DiaPeptideFdr.BestPrecursors();
         // Each run's decoys passing its q-value, kept likewise when WriteDecoys lists them
@@ -388,7 +344,8 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             if (Parameters.WriteDecoys)
                 passingDecoys.Add((fileName, PassingDecoys(results.Matches, qValueThreshold)));
             firstRun ??= rawFile;
-            passing.Add((fileName, PassingTargets(results.Matches, qValueThreshold).ToList(), DiaCoElutingModifiedForms.Ms1ErrorLimitPpm(calibration.Ms1Offset)));
+            passing.Add((fileName, quantities.AddRun(PassingTargets(results.Matches, qValueThreshold).ToList(), results.MinutesPerScan),
+                DiaCoElutingModifiedForms.Ms1ErrorLimitPpm(calibration.Ms1Offset)));
             FinishedDataFile(rawFile, ids);
         }
         if (passing.Count == 0 && skipped.Count > 0)
@@ -399,18 +356,15 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         // runs, then target-decoy competition) pass. The headline is the distinct precursors reported; with one run the
         // global q-value is the run's, so every run-passing target is reported.
         var global = bestScores.GlobalQValues();
-        // Each passing target's quantity, from one set of fragments chosen over the runs it passed in
-        var quantified = QuantifyAcrossRuns(passing.Select(run => (IReadOnlyList<DiaPrecursorMatch>)run.Matches).ToList(), parameters);
-        for (int i = 0; i < passing.Count; i++)
-            passing[i] = (passing[i].FileName, quantified[i], passing[i].Ms1ErrorLimitPpm);
+        Status("Quantifying...", taskId);
+        var quantified = quantities.Quantify(passing.Select(run => Reported(run.Matches, global, qValueThreshold)).ToList(), CommonParameters.MaxThreadsToUsePerFile);
         var rows = new List<DiaPrecursorFromTsv>();
         var reported = new HashSet<int>();
         var perRun = new List<string>();
         // Modified forms that are their unmodified form's signal, among the rows reported: flagged, not removed
         var coElutingLines = new List<string> { DiaCoElutingModifiedForms.Header };
-        foreach (var (fileName, matches, ms1ErrorLimitPpm) in passing)
+        foreach (var ((fileName, matches, ms1ErrorLimitPpm), kept) in passing.Zip(quantified))
         {
-            var kept = Reported(matches, global, qValueThreshold);
             rows.AddRange(kept.Select(m => PrecursorRow(m, fileName, library, global[m.PrecursorIndex], contaminantAccessions)));
             var keptIndices = kept.Select(m => m.PrecursorIndex).ToHashSet();
             coElutingLines.AddRange(DiaCoElutingModifiedForms.Find(matches, CommonParameters.ListOfModsFixed, ms1ErrorLimitPpm)

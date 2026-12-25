@@ -229,7 +229,7 @@ namespace TaskLayer
                 return $"{Rows(PrecursorQuantityKind.Value)}, {Rows(PrecursorQuantityKind.BelowFloor)} and {Rows(PrecursorQuantityKind.NotLooked)}";
             }
             md.Append("## DIA quantification\n\n")
-                .Append($"Precursors were quantified from their fragments in the MS2 scans, by the DIA library search of MetaMorpheus {cite(MetaMorpheus)}. The table is `AllDiaPrecursors.tsv`: one row per ")
+                .Append($"Precursors were quantified from their fragments in the MS2 scans and their MS1 signal, by the DIA library search of MetaMorpheus {cite(MetaMorpheus)}. The table is `AllDiaPrecursors.tsv`: one row per ")
                 .Append("precursor (a sequence with its modifications, at one charge) and spectra file, with its `Precursor Quantity` and its `MS1 Quantity`. ")
                 .Append("No peptide or protein value is made: `AllDiaPeptides.tsv` and `AllDiaProteinGroups.tsv` hold no quantity.\n\n");
             Steps(md, new List<string>
@@ -240,28 +240,24 @@ namespace TaskLayer
                 $"**What was quantified.** {Count(f.Precursors.Count, "target precursor row")} at a q-value of at most {f.Threshold}, both in the file and across the files searched together." +
                 (f.ContaminantsWritten ? " Contaminants are quantified and written." : " Contaminants are left out."),
 
-                // DiaLibrarySearchEngine.ScoreCandidates chooses the fragments and reads the traces; mzLib's FragmentQuantity.Area
-                // integrates them, or InterferenceCorrectedAreas; DiaLibrarySearchTask.QuantifyAcrossRuns selects and sums
-                $"**A precursor's quantity in a file** is a sum of fragment areas. The fragments are the library's most intense, {s.TopFragmentCount} at most, by the library's intensities as " +
-                $"adjusted to that file" + (s.DiaNnFragmentFilter ? $", from those between m/z {Num(s.FragmentMinimumMz)} and 1800 with at least {Count(s.FragmentMinimumResidues, "residue")} (from all of them when fewer than 3 qualify)" : "") +
-                $". In each MS2 scan a fragment's intensity is that of {(s.MostIntenseFragmentPeak ? "the most intense peak" : "the peak nearest its m/z")} within the file's fragment tolerance " +
-                "(`DiaCalibrationSummary.tsv`). Its area is summed over the scans of the precursor's elution peak, less a flat baseline at the lower of the peak's two ends. " +
-                "It is intensity times scans, not time, so files with different cycle times are not on one scale. " +
-                (s.QuantityInterferenceCorrection ? $"Each trace was first corrected for interference, by DIA-NN's method {cite(DiaNn)}. "
-                    : "Nothing is corrected for interference: another peptide's signal at a fragment's m/z is part of its area, and pulls ratios between files towards 1. ") +
-                (s.QuantityFragmentCount is { } chosen
-                    ? $"The sum is of the {chosen} fragments that follow the elution profile best on average over the files, chosen once for every file, as DIA-NN does {cite(DiaNn)}"
-                    : "The sum is of every one of these fragments. They are chosen file by file, so a precursor's sums in two files need not hold the same ones") +
-                (s.QuantityCorrelationGate > 0 ? $", leaving out, in each file, any that correlates with the profile below {Num(s.QuantityCorrelationGate)}." : "."),
+                // DiaLibrarySearchEngine.QuantityTraces reads the traces; mzLib's CrossRunSignals chooses among them and
+                // CrossRunQuantity weighs them; DiaCrossRunQuantities puts the amounts on the fragments' scale
+                "**A precursor's quantity in a file** is estimated from its fragments and its MS1 signal in every file together, so it can change when files are added or left out. " +
+                $"Each signal is its intensity summed over the MS2 scan at the peak's top and one either side. In each scan a fragment's intensity is that of " +
+                $"{(s.MostIntenseFragmentPeak ? "the most intense peak" : "the peak nearest its m/z")} within the file's fragment tolerance (`DiaCalibrationSummary.tsv`), and MS1's is that of the monoisotopic peak.\n" +
+                "    - **The place.** With three files or more, a file whose peak top is two scans or more from the others' median time, its own drift taken off, is read at that time instead, if its fragments are stronger there.\n" +
+                $"    - **The fragments** are the same in every file: the {CrossRunSignals.FragmentCount} most often among the files' own top {s.TopFragmentCount}. One far stronger than the library predicts, next to the others, is " +
+                "taken for another peptide's signal and left out.\n" +
+                "    - **The estimate** weighs MS1 and the fragments by their errors, learned from how the files' readings disagree. With one file, or too few precursors to learn from, it is from the fragments alone.\n" +
+                "    - **The scale** is that of the fragments' summed intensities, times scans and not time, at the precursor's median file. Compare one precursor between files, not one precursor with another.",
 
-                "**The MS1 quantity** is the area of the precursor's monoisotopic peak over the same scans, read from the MS1 scan nearest each MS2 scan, with the same baseline. It is a quantity of its own, " +
-                "never added to the fragments' or used in their place.",
+                "**The MS1 quantity** is the area of the precursor's monoisotopic peak over the elution peak in that file alone, read from the MS1 scan nearest each MS2 scan, less a flat baseline at the lower of the " +
+                "peak's two ends. It is for comparison: the precursor's quantity already draws on MS1.",
 
                 "**Normalization.** None: the values are as measured.",
 
                 $"**Missing values.** Nothing was imputed, and nothing was carried from one file to another: a precursor with no row for a file was not identified there. A blank quantity is not a measured zero, and " +
-                $"its state column says what it is. `BelowFloor`: it was looked for, and nothing rose above the floor ({Num(DiaLibrarySearchEngine.QuantityFloor)}). `NotLooked`: there was nothing to measure, " +
-                $"because fewer than {FragmentQuantity.MinimumFragments} fragments (or, for MS1, the one peak) gave an area. " +
+                $"its state column says what it is. `BelowFloor`: it was looked for, and nothing rose above the floor ({Num(DiaLibrarySearchEngine.QuantityFloor)}). `NotLooked`: there was nothing to measure. " +
                 $"`Quantity State` holds {Kinds(p => p.QuantityState)}; `MS1 Quantity State` holds {Kinds(p => p.Ms1QuantityState)}.",
             });
         }
@@ -285,8 +281,6 @@ namespace TaskLayer
             "*J. Proteome Res.* **2018**, 17 (1), 386-391. https://doi.org/10.1021/acs.jproteome.7b00608";
         private const string PipEcho = "Solivais, A. J.; Boekweg, H.; Smith, L. M.; Noble, W. S.; Shortreed, M. R.; Payne, S. H.; Keich, U. Improved Detection of Differentially Abundant " +
             "Proteins through FDR-Control of Peptide-Identity-Propagation. *J. Proteome Res.* **2025**, 24 (9), 4437-4449. https://doi.org/10.1021/acs.jproteome.5c00065";
-        private const string DiaNn = "Demichev, V.; Messner, C. B.; Vernardis, S. I.; Lilley, K. S.; Ralser, M. DIA-NN: Neural Networks and Interference Correction Enable Deep Proteome " +
-            "Coverage in High Throughput. *Nat. Methods* **2020**, 17 (1), 41-44. https://doi.org/10.1038/s41592-019-0638-x";
         private const string Tukey = "Tukey, J. W. *Exploratory Data Analysis*; Addison-Wesley: Reading, MA, **1977**.";
     }
 }
