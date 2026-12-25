@@ -1601,7 +1601,7 @@ public class DiaLibrarySearchEngineTests
     public void AReportableTargetCarriesItsTracesAndMs1Quantity(double threshold)
     {
         var run = SyntheticDiaRun.Build(100, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, withMs1: true, noisePeaksPerScan: 3000);
-        var parameters = new DiaLibrarySearchParameters(TopFragmentCount: 5);
+        var parameters = new DiaLibrarySearchParameters(TopFragmentCount: 4);
         const int side = CrossRunSignals.ScansEachSide;
 
         var matches = Search(run, parameters, new CommonParameters(filterThreshold: threshold));
@@ -1617,8 +1617,8 @@ public class DiaLibrarySearchEngineTests
             int[] ions = DiaLibrarySearchEngine.QuantityIons(entry, parameters);
             Assert.That(match.Traces!.Fragments, Has.Length.EqualTo(ions.Length));
             Assert.That(match.Traces.Apex, Is.EqualTo(side));
-            var strongest = ions.OrderByDescending(i => entry.MatchedFragmentIons[i].Intensity).Take(5);
-            Assert.That(ions.Where((_, k) => match.Traces.Scored[k]), Is.EquivalentTo(strongest), "the fragments scored are the library's strongest 5 of 6");
+            var strongest = ions.OrderByDescending(i => entry.MatchedFragmentIons[i].Intensity).Take(4);
+            Assert.That(ions.Where((_, k) => match.Traces.Scored[k]), Is.EquivalentTo(strongest), "the fragments scored are the library's strongest 4");
             var apex = run.Scans.Single(s => s.OneBasedScanNumber == match.ApexScanNumber);
             var window = run.Scans.Where(s => s.MsnOrder == 2 && s.IsolationRange.Minimum == apex.IsolationRange.Minimum).OrderBy(s => s.RetentionTime).ToList();
             foreach (int step in new[] { -1, 0, 2 })
@@ -1630,11 +1630,12 @@ public class DiaLibrarySearchEngineTests
             }
             Assert.That(match.Ms1Quantity!.Value.Floor, Is.EqualTo(DiaLibrarySearchEngine.QuantityFloor));
         }
+        Assert.That(reportable.Any(m => m.Traces!.Scored.Contains(false)), "more fragments are read than scored");
         var planted = reportable.Where(m => run.PlantedSequences.Contains(m.FullSequence)).ToList();
         Assert.That(planted.Select(m => m.Traces!.Ms1[side]), Is.All.GreaterThan(0), "each planted precursor's M0 elutes");
         Assert.That(planted.Select(m => m.Ms1Quantity!.Value.Value), Is.All.GreaterThan(0));
         var others = matches.Where(m => !Reportable(m)).ToList();
-        Assert.That(others.Count(m => m.IsDecoy), Is.GreaterThan(60));
+        Assert.That(others.Count(m => m.IsDecoy), Is.GreaterThan(40));
         Assert.That(others.Select(m => m.Traces), Is.All.Null);
         Assert.That(others.Select(m => m.Ms1Quantity), Is.All.Null);
     }

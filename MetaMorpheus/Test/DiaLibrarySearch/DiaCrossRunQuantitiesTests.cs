@@ -137,9 +137,9 @@ public class DiaCrossRunQuantitiesTests
     }
 
     /// <summary>
-    /// MS1 is believed by its kind. Half the precursors here have an MS1 signal that is another peptide's (its top elsewhere, its
-    /// height at random). The other half's is far better than their fragments, and brings them close to the truth, the same amount
-    /// in every run, all the same. With this many precursors MS1 has a weight, and alone, with no fragment, it is still no value.
+    /// MS1 is believed by its kind. Three of four precursors here have an MS1 signal that is another peptide's (its top elsewhere,
+    /// its height at random). The fourth's is far better than its fragments, and brings it close to the truth, the same amount in
+    /// every run, all the same. With this many precursors MS1 has a weight, and alone, with no fragment, it is still no value.
     /// </summary>
     [Test]
     public void AnMs1SignalIsWeighedByWhetherItFollowsTheFragments()
@@ -153,7 +153,7 @@ public class DiaCrossRunQuantitiesTests
         }
         DiaPrecursorMatch Noisy(int index)
         {
-            bool follows = index % 2 == 0;
+            bool follows = index % 4 == 0;
             var match = Match(index, 1000);
             return match with
             {
@@ -169,12 +169,12 @@ public class DiaCrossRunQuantitiesTests
 
         var quantified = Quantify(Enumerable.Range(0, runs).Select(_ => Enumerable.Range(0, precursors).Select(Noisy).Append(silent).ToList()).ToArray());
 
-        double[] errors = Enumerable.Range(0, precursors / 2).SelectMany(k =>
+        double[] errors = Enumerable.Range(0, precursors / 4).SelectMany(k =>
         {
-            double[] logs = quantified.Select(run => Math.Log2(Value(run[2 * k]))).ToArray();
+            double[] logs = quantified.Select(run => Math.Log2(Value(run[4 * k]))).ToArray();
             return logs.Select(x => Math.Abs(x - logs.Average()));
         }).Order().ToArray();
-        Assert.That(errors[errors.Length / 2], Is.LessThan(0.05));
+        Assert.That(errors[errors.Length / 2], Is.LessThan(0.04), "log2; 0.07 when every MS1 value is one kind");
         Assert.That(quantified.Select(run => run[precursors].Ms2Quantity!.Value.Kind), Is.All.EqualTo(PrecursorQuantityKind.BelowFloor));
     }
 
