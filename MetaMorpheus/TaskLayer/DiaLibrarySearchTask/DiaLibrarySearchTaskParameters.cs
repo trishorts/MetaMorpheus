@@ -23,7 +23,7 @@ public class DiaLibrarySearchTaskParameters
 {
     /// <summary>
     /// Fragment m/z tolerance, ppm, for every run. Null, the default, gives each run its own by the analyzer of its MS2 scans:
-    /// 7.5 for the Orbitrap Astral's, 20 for any other (<see cref="DiaLibrarySearchParameters.FragmentTolerancePpmFor"/>).
+    /// 10 for the Orbitrap Astral's, 20 for any other (<see cref="DiaLibrarySearchParameters.FragmentTolerancePpmFor"/>).
     /// DiaCalibrationSummary.tsv says which each run had.
     /// </summary>
     public double? FragmentTolerancePpm { get; set; }

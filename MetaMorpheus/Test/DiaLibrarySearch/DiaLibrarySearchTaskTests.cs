@@ -171,10 +171,10 @@ public class DiaLibrarySearchTaskTests
     private const string Astral = "ASTMS + c NSI Full ms2 500.0000@hcd25.00 [150.0000-2000.0000]", Orbitrap = "FTMS + c NSI Full ms2 500.0000@hcd27.00 [200.0000-1800.0000]";
 
     /// <summary>
-    /// A run's fragment tolerance follows its MS2 scans' analyzer: 7.5 ppm only when every one is the Astral's. An Astral instrument's
+    /// A run's fragment tolerance follows its MS2 scans' analyzer: 10 ppm only when every one is the Astral's. An Astral instrument's
     /// MS1 is the Orbitrap's (FTMS), and an MS2 scan with no filter (not Thermo's), or none at all, is not the Astral's.
     /// </summary>
-    [TestCase(7.5, Astral, Astral)]
+    [TestCase(10, Astral, Astral)]
     [TestCase(20, Orbitrap, Orbitrap)]
     [TestCase(20, Astral, Orbitrap)]
     [TestCase(20, Orbitrap, Astral)]
@@ -197,11 +197,11 @@ public class DiaLibrarySearchTaskTests
     [Test]
     public void EachRunIsSearchedAtItsAnalyzersToleranceUnlessOneIsSet()
     {
-        // Every fourth pair's fragments stand 12 ppm off in the library, so 20 ppm finds them and 7.5 does not
+        // Every fourth pair's fragments stand 15 ppm off in the library, so 20 ppm finds them and 10 does not
         var (astral, library, _) = WriteInputs("astral", ms2Filter: Astral, edit: entries =>
         {
             foreach (var fragment in entries.Where((_, i) => i / 2 % 4 == 1).SelectMany(entry => entry.MatchedFragmentIons))
-                fragment.Mz *= 1 + 12e-6f;
+                fragment.Mz *= 1 + 15e-6f;
         });
         var (orbitrap, _, _) = WriteInputs("orbitrap", ms2Filter: Orbitrap);
         (string[] Tolerances, string Anchors, string Precursors) Search(string name, double? tolerance, params string[] files)
@@ -213,16 +213,16 @@ public class DiaLibrarySearchTaskTests
                 File.ReadAllText(Path.Combine(output, "DiaIrtCalibration.tsv")), File.ReadAllText(Path.Combine(output, "AllDiaPrecursors.tsv")));
         }
 
-        Assert.That(Search("both", null, astral, orbitrap).Tolerances, Is.EqualTo(new[] { "7.5", "20" }));
+        Assert.That(Search("both", null, astral, orbitrap).Tolerances, Is.EqualTo(new[] { "10", "20" }));
         Assert.That(Search("bothSet", 15, astral, orbitrap).Tolerances, Is.EqualTo(new[] { "15", "15" }));
 
         var byAnalyzer = Search("byAnalyzer", null, astral);
-        var at7p5 = Search("at7p5", 7.5, astral);
+        var at10 = Search("at10", 10, astral);
         var at20 = Search("at20", 20, astral);
-        Assert.That(byAnalyzer.Anchors, Is.EqualTo(at7p5.Anchors));
-        Assert.That(byAnalyzer.Precursors, Is.EqualTo(at7p5.Precursors));
-        Assert.That(at20.Anchors, Is.Not.EqualTo(at7p5.Anchors), "the tolerance matters to calibration here");
-        Assert.That(at20.Precursors, Is.Not.EqualTo(at7p5.Precursors), "and to the search");
+        Assert.That(byAnalyzer.Anchors, Is.EqualTo(at10.Anchors));
+        Assert.That(byAnalyzer.Precursors, Is.EqualTo(at10.Precursors));
+        Assert.That(at20.Anchors, Is.Not.EqualTo(at10.Anchors), "the tolerance matters to calibration here");
+        Assert.That(at20.Precursors, Is.Not.EqualTo(at10.Precursors), "and to the search");
     }
 
     /// <summary>A task saved with no tolerance set reads back with none, so that it stays each file's own.</summary>

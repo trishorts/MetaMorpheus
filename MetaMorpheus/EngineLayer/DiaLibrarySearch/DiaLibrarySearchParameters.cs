@@ -333,10 +333,11 @@ public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20
     Func<string, string>? ProteinKey = null)
 {
     /// <summary>
-    /// The fragment tolerance for Orbitrap Astral MS2, ppm. On PXD071205, 18 5-min runs found 5.6% fewer precursors at 20 ppm,
-    /// and their yeast and E. coli ratios were further from the truth. At 10 ppm four other runs gained 2.5 to 13.3% over 20.
+    /// The fragment tolerance for Orbitrap Astral MS2, ppm. On PXD071205, 18 5-min runs found 6.3% more precursors at 10 ppm than
+    /// at 20, with yeast and E. coli ratios nearer the truth, and four runs gained 1.8 to 10.6% at a matched paired entrapment FDP
+    /// of 1%. 7.5 ppm gave slightly better ratios but found fewer than 20 on both runs compared.
     /// </summary>
-    public const double AstralFragmentTolerancePpm = 7.5;
+    public const double AstralFragmentTolerancePpm = 10;
 
     /// <summary>
     /// The fragment tolerance for a run, by the analyzer of its MS2 scans: <see cref="AstralFragmentTolerancePpm"/> when all of
