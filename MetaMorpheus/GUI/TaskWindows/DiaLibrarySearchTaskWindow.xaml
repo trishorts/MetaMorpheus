@@ -88,7 +88,7 @@
                                     <TextBlock>
                                         Accepted tolerance between library and observed fragment m/z.
                                         <LineBreak />
-                                        20 ppm suits Orbitrap MS2; 10 ppm suits Orbitrap Astral MS2.
+                                        Leave empty to choose it by each file's MS2 analyzer: 7.5 ppm for Orbitrap Astral, 20 ppm for any other.
                                     </TextBlock>
                                 </TextBox.ToolTip>
                             </local:DoubleTextBoxControl>

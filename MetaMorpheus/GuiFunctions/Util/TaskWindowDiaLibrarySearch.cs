@@ -25,7 +25,7 @@ public static class TaskWindowDiaLibrarySearch
 
     /// <summary>What the window shows for the loaded task's parameters.</summary>
     public static Fields Load(DiaLibrarySearchTaskParameters loaded) =>
-        new(loaded.FragmentTolerancePpm.ToString(CultureInfo.InvariantCulture),
+        new(loaded.FragmentTolerancePpm?.ToString(CultureInfo.InvariantCulture) ?? "",
             loaded.Ms1TolerancePpm.ToString(CultureInfo.InvariantCulture),
             loaded.ClassifierSeed.ToString(CultureInfo.InvariantCulture),
             string.Join(", ", loaded.LibraryPrecursorCharges),
@@ -49,8 +49,8 @@ public static class TaskWindowDiaLibrarySearch
     public static string Error(Fields shown)
     {
         var errors = new List<string>();
-        if (!(Number(shown.FragmentTolerancePpm) is > 0))
-            errors.Add($"The fragment tolerance must be a number of ppm above 0. You entered \"{shown.FragmentTolerancePpm}\".");
+        if (!string.IsNullOrWhiteSpace(shown.FragmentTolerancePpm) && !(Number(shown.FragmentTolerancePpm) is > 0))
+            errors.Add($"The fragment tolerance must be a number of ppm above 0, or empty to choose it by each file's analyzer. You entered \"{shown.FragmentTolerancePpm}\".");
         if (!(Number(shown.Ms1TolerancePpm) is > 0))
             errors.Add($"The MS1 tolerance must be a number of ppm above 0. You entered \"{shown.Ms1TolerancePpm}\".");
         if (Integer(shown.ClassifierSeed) is null)
@@ -66,7 +66,7 @@ public static class TaskWindowDiaLibrarySearch
     /// <summary>The parameters the window saves: what <paramref name="shown"/> holds, which <see cref="Error"/> has passed.</summary>
     public static DiaLibrarySearchTaskParameters ForSave(Fields shown) => new()
     {
-        FragmentTolerancePpm = Number(shown.FragmentTolerancePpm)!.Value,
+        FragmentTolerancePpm = Number(shown.FragmentTolerancePpm), // empty: by each file's analyzer
         Ms1TolerancePpm = Number(shown.Ms1TolerancePpm)!.Value,
         ClassifierSeed = Integer(shown.ClassifierSeed)!.Value,
         LibraryPrecursorCharges = Charges(shown.LibraryPrecursorCharges)!,

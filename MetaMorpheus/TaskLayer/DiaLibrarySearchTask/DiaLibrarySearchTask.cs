@@ -359,11 +359,12 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
 
             Status("Loading spectra file...", ids);
             var scans = LoadScans(rawFile);
+            var runParameters = parameters with { FragmentTolerancePpm = Parameters.FragmentTolerancePpm ?? DiaLibrarySearchParameters.FragmentTolerancePpmFor(scans) };
             Status("Calibrating retention time...", ids);
             DiaIrtCalibration calibration;
             try
             {
-                calibration = DiaIrtSelfCalibration.Calibrate(scans, library, parameters, CommonParameters);
+                calibration = DiaIrtSelfCalibration.Calibrate(scans, library, runParameters, CommonParameters);
             }
             catch (MetaMorpheusException e)
             {
@@ -372,7 +373,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
                 FinishedDataFile(rawFile, ids);
                 continue;
             }
-            summaryLines.Add(CalibrationSummaryRow(fileName, calibration, parameters));
+            summaryLines.Add(CalibrationSummaryRow(fileName, calibration, runParameters));
             foreach (var (rt, irt) in calibration.Anchors)
             {
                 double calibrated = calibration.Model.ToIrt(rt).Value;
@@ -380,7 +381,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
                     calibrated.ToString("R", CultureInfo.InvariantCulture), (irt.Value - calibrated).ToString("R", CultureInfo.InvariantCulture)));
             }
             Status("Searching...", ids);
-            var results = (DiaLibrarySearchResults)new DiaLibrarySearchEngine(scans, library, calibration.Model, calibration.ApplyTo(parameters),
+            var results = (DiaLibrarySearchResults)new DiaLibrarySearchEngine(scans, library, calibration.Model, calibration.ApplyTo(runParameters),
                 CommonParameters, FileSpecificParameters, ids).Run();
 
             bestScores.Add(results.Matches);

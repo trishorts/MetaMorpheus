@@ -61,9 +61,10 @@ public class DiaLibrarySearchTaskTests
     /// builder names a decoy protein.
     /// </param>
     /// <param name="edit">Changes the library's entries before it is written (the run's scans stay as built).</param>
+    /// <param name="ms2Filter">The MS2 scans' filter, which names their analyzer; "synthetic" when null.</param>
     private (string Mzml, string Library, SyntheticDiaRun Run) WriteInputs(string name, double noisePeaksPerScan = 60,
         Func<Omics.SpectralMatch.MslSpectralLibrary.MslLibraryEntry, double>? abundance = null, bool accessions = false,
-        Action<List<Omics.SpectralMatch.MslSpectralLibrary.MslLibraryEntry>>? edit = null)
+        Action<List<Omics.SpectralMatch.MslSpectralLibrary.MslLibraryEntry>>? edit = null, string? ms2Filter = null)
     {
         var run = SyntheticDiaRun.Build(300, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, withMs1: true, noisePeaksPerScan: noisePeaksPerScan,
             abundance: abundance);
@@ -80,7 +81,7 @@ public class DiaLibrarySearchTaskTests
         string folder = Path.Combine(_directory, name);
         Directory.CreateDirectory(folder);
         string mzml = Path.Combine(folder, name + ".mzML");
-        MzmlMethods.CreateAndWriteMyMzmlWithCalibratedSpectra(new GenericMsDataFile(AsWritten(run.Scans), new SourceFile("no nativeID format", "mzML format", null, null, null)), mzml, false);
+        MzmlMethods.CreateAndWriteMyMzmlWithCalibratedSpectra(new GenericMsDataFile(AsWritten(run.Scans, ms2Filter), new SourceFile("no nativeID format", "mzML format", null, null, null)), mzml, false);
         return (mzml, run.WriteLibrary(folder), run);
     }
 
@@ -88,7 +89,7 @@ public class DiaLibrarySearchTaskTests
     /// The scans as a converter writes a DIA run: each MS2 names the window centre as its selected ion and the cycle's MS1
     /// as its precursor scan (the mzML writer requires a selected ion).
     /// </summary>
-    private static MsDataScan[] AsWritten(MsDataScan[] scans)
+    private static MsDataScan[] AsWritten(MsDataScan[] scans, string? ms2Filter = null)
     {
         int? lastMs1 = null;
         return scans.Select(scan =>
@@ -99,7 +100,7 @@ public class DiaLibrarySearchTaskTests
                 return scan;
             }
             return new MsDataScan(scan.MassSpectrum, scan.OneBasedScanNumber, scan.MsnOrder, scan.IsCentroid, scan.Polarity, scan.RetentionTime,
-                scan.ScanWindowRange, scan.ScanFilter, scan.MzAnalyzer, scan.TotalIonCurrent, scan.InjectionTime, scan.NoiseData, scan.NativeId,
+                scan.ScanWindowRange, ms2Filter ?? scan.ScanFilter, scan.MzAnalyzer, scan.TotalIonCurrent, scan.InjectionTime, scan.NoiseData, scan.NativeId,
                 selectedIonMz: scan.IsolationMz, isolationMZ: scan.IsolationMz, isolationWidth: scan.IsolationWidth,
                 dissociationType: scan.DissociationType, oneBasedPrecursorScanNumber: lastMs1);
         }).ToArray();
@@ -165,6 +166,74 @@ public class DiaLibrarySearchTaskTests
         Assert.That(engine with { FragmentTolerancePpm = defaults.FragmentTolerancePpm, Ms1TolerancePpm = defaults.Ms1TolerancePpm, ClassifierSeed = 0 },
             Is.EqualTo(defaults));
         Assert.That(new DiaLibrarySearchTaskParameters().ToEngineParameters(), Is.EqualTo(defaults));
+    }
+
+    private const string Astral = "ASTMS + c NSI Full ms2 500.0000@hcd25.00 [150.0000-2000.0000]", Orbitrap = "FTMS + c NSI Full ms2 500.0000@hcd27.00 [200.0000-1800.0000]";
+
+    /// <summary>
+    /// A run's fragment tolerance follows its MS2 scans' analyzer: 7.5 ppm only when every one is the Astral's. An Astral instrument's
+    /// MS1 is the Orbitrap's (FTMS), and an MS2 scan with no filter (not Thermo's), or none at all, is not the Astral's.
+    /// </summary>
+    [TestCase(7.5, Astral, Astral)]
+    [TestCase(20, Orbitrap, Orbitrap)]
+    [TestCase(20, Astral, Orbitrap)]
+    [TestCase(20, Orbitrap, Astral)]
+    [TestCase(20, Astral, null)]
+    [TestCase(20)]
+    public void TheFragmentToleranceFollowsTheMs2Analyzer(double expected, params string?[] ms2Filters)
+    {
+        MsDataScan Scan(string? filter, int order) => new(new MzSpectrum([500.0], [1.0], false), 1, order, true, Polarity.Positive, 1, new MzLibUtil.MzRange(150, 2000),
+            filter, MZAnalyzerType.Unknown, 1, null, null, "scan=1");
+        MsDataScan[] ms2 = ms2Filters.Select(filter => Scan(filter, 2)).ToArray();
+
+        Assert.That(EngineLayer.DiaLibrarySearch.DiaLibrarySearchParameters.FragmentTolerancePpmFor([Scan(Orbitrap, 1), .. ms2]), Is.EqualTo(expected));
+        Assert.That(EngineLayer.DiaLibrarySearch.DiaLibrarySearchParameters.FragmentTolerancePpmFor([Scan(Astral, 1), .. ms2]), Is.EqualTo(expected), "MS1 has no say");
+    }
+
+    /// <summary>
+    /// With no tolerance set, each file of one search is calibrated and searched at its own analyzer's, exactly as when that tolerance is
+    /// set. A tolerance set by the user is used for every file.
+    /// </summary>
+    [Test]
+    public void EachRunIsSearchedAtItsAnalyzersToleranceUnlessOneIsSet()
+    {
+        // Every fourth pair's fragments stand 12 ppm off in the library, so 20 ppm finds them and 7.5 does not
+        var (astral, library, _) = WriteInputs("astral", ms2Filter: Astral, edit: entries =>
+        {
+            foreach (var fragment in entries.Where((_, i) => i / 2 % 4 == 1).SelectMany(entry => entry.MatchedFragmentIons))
+                fragment.Mz *= 1 + 12e-6f;
+        });
+        var (orbitrap, _, _) = WriteInputs("orbitrap", ms2Filter: Orbitrap);
+        (string[] Tolerances, string Anchors, string Precursors) Search(string name, double? tolerance, params string[] files)
+        {
+            string output = Path.Combine(_directory, "analyzer", name);
+            Directory.CreateDirectory(output);
+            new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { FragmentTolerancePpm = tolerance }).RunTask(output, [new DbForTask(library, false)], files.ToList(), name);
+            return (File.ReadAllLines(Path.Combine(output, "DiaCalibrationSummary.tsv")).Skip(1).Select(line => line.Split('\t')[^1]).ToArray(),
+                File.ReadAllText(Path.Combine(output, "DiaIrtCalibration.tsv")), File.ReadAllText(Path.Combine(output, "AllDiaPrecursors.tsv")));
+        }
+
+        Assert.That(Search("both", null, astral, orbitrap).Tolerances, Is.EqualTo(new[] { "7.5", "20" }));
+        Assert.That(Search("bothSet", 15, astral, orbitrap).Tolerances, Is.EqualTo(new[] { "15", "15" }));
+
+        var byAnalyzer = Search("byAnalyzer", null, astral);
+        var at7p5 = Search("at7p5", 7.5, astral);
+        var at20 = Search("at20", 20, astral);
+        Assert.That(byAnalyzer.Anchors, Is.EqualTo(at7p5.Anchors));
+        Assert.That(byAnalyzer.Precursors, Is.EqualTo(at7p5.Precursors));
+        Assert.That(at20.Anchors, Is.Not.EqualTo(at7p5.Anchors), "the tolerance matters to calibration here");
+        Assert.That(at20.Precursors, Is.Not.EqualTo(at7p5.Precursors), "and to the search");
+    }
+
+    /// <summary>A task saved with no tolerance set reads back with none, so that it stays each file's own.</summary>
+    [Test]
+    public void AToleranceNotSetIsNotWrittenToToml()
+    {
+        string path = Path.Combine(_directory, "NoTolerance.toml");
+        Toml.WriteFile(new DiaLibrarySearchTask(), path, MetaMorpheusTask.tomlConfig);
+
+        Assert.That(File.ReadAllText(path), Does.Not.Contain("FragmentTolerancePpm"));
+        Assert.That(Toml.ReadFile<DiaLibrarySearchTask>(path, MetaMorpheusTask.tomlConfig).Parameters.FragmentTolerancePpm, Is.Null);
     }
 
     /// <summary>

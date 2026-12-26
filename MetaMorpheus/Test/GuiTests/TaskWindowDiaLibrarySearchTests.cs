@@ -93,6 +93,18 @@ namespace Test.GuiTests
                 "no prediction model takes Custom, so it is offered only to a task that has it");
         }
 
+        /// <summary>An empty fragment tolerance is one chosen by each file's analyzer, and a new task has it.</summary>
+        [TestCase("")]
+        [TestCase("  ")]
+        public static void AnEmptyFragmentToleranceIsChosenByTheFile(string text)
+        {
+            var shown = Good() with { FragmentTolerancePpm = text };
+
+            Assert.That(Good().FragmentTolerancePpm, Is.Empty);
+            Assert.That(TaskWindowDiaLibrarySearch.Error(shown), Is.Null);
+            Assert.That(TaskWindowDiaLibrarySearch.ForSave(shown).FragmentTolerancePpm, Is.Null);
+        }
+
         [TestCase("3,4", new[] { 3, 4 })]
         [TestCase(" 2, 3 ,4 ", new[] { 2, 3, 4 })]
         [TestCase("4 3", new[] { 4, 3 })]

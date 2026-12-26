@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using MassSpectrometry;
 
 namespace EngineLayer.DiaLibrarySearch;
@@ -8,8 +9,8 @@ namespace EngineLayer.DiaLibrarySearch;
 /// <param name="FragmentTolerancePpm">
 /// How far an observed peak may sit from a library fragment and still be it. 20 ppm by default, best for Orbitrap MS2: at
 /// 15 ppm PXD022589 (HF-X) lost 5.1% and PXD005573 1 h (QE HF) 1.3% at a matched paired entrapment FDP of 1%. For Orbitrap
-/// Astral MS2 set 10 ppm: PXD071205's four 5-min runs gained 10.4%, 13.3%, 7.2% and 2.5% (A1, A2, B1, B2). Neither the run's fragment mass error nor
-/// its spectrum density predicts which a run wants, so the tolerance is set by instrument, not measured.
+/// Astral MS2, <see cref="AstralFragmentTolerancePpm"/>. Neither the run's fragment mass error nor its spectrum density
+/// predicts which a run wants, so the DIA task sets it by analyzer (<see cref="FragmentTolerancePpmFor"/>), not by measuring.
 /// </param>
 /// <param name="IrtHalfWindow">
 /// How far, in iRT, a precursor's apex may fall from its library iRT. Wide enough here to absorb a run whose true
@@ -331,6 +332,21 @@ public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20
     bool ProteinSupport = true,
     Func<string, string>? ProteinKey = null)
 {
+    /// <summary>
+    /// The fragment tolerance for Orbitrap Astral MS2, ppm. On PXD071205, 18 5-min runs found 5.6% fewer precursors at 20 ppm,
+    /// and their yeast and E. coli ratios were further from the truth. At 10 ppm four other runs gained 2.5 to 13.3% over 20.
+    /// </summary>
+    public const double AstralFragmentTolerancePpm = 7.5;
+
+    /// <summary>
+    /// The fragment tolerance for a run, by the analyzer of its MS2 scans: <see cref="AstralFragmentTolerancePpm"/> when all of
+    /// them are the Astral's, and otherwise the default. Read from the filter Thermo writes for each scan ("ASTMS + c NSI Full
+    /// ms2 ..."), which an mzML keeps, because <see cref="MsDataScan.MzAnalyzer"/> has no value for the Astral.
+    /// </summary>
+    public static double FragmentTolerancePpmFor(IEnumerable<MsDataScan> scans) =>
+        scans.Where(scan => scan.MsnOrder == 2).Select(scan => scan.ScanFilter?.StartsWith("ASTMS", StringComparison.OrdinalIgnoreCase) == true)
+            .DefaultIfEmpty(false).All(astral => astral) ? AstralFragmentTolerancePpm : new DiaLibrarySearchParameters().FragmentTolerancePpm;
+
     /// <summary>
     /// The MS1 tolerance a search uses: <see cref="Ms1ToleranceSpreadMultiple"/> times the calibrated offset's residual
     /// spread (<see cref="Ms1OffsetModel.ResidualSpreadPpm"/>) when both are known, else <see cref="Ms1TolerancePpm"/>.
