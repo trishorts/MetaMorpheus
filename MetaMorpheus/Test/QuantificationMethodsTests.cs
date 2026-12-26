@@ -1,9 +1,11 @@
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using EngineLayer.DiaLibrarySearch;
 using FlashLFQ;
 using MassSpectrometry;
 using NUnit.Framework;
+using Readers;
 using TaskLayer;
 
 namespace Test
@@ -53,6 +55,58 @@ namespace Test
 
         private static string LabelFree(LabelFreeQuantificationFacts facts, FlashLfqResults results = null) =>
             QuantificationMethods.Text("1.2.3", facts, results ?? Results(), null, null);
+
+        private static string Dia(DiaLibrarySearchParameters settings = null, string library = null, bool contaminantsWritten = true)
+        {
+            DiaPrecursorFromTsv Row(PrecursorQuantityKind ms2, PrecursorQuantityKind ms1) => new() { QuantityState = ms2, Ms1QuantityState = ms1 };
+            return QuantificationMethods.Text("1.2.3", null, null, null, null, new DiaQuantificationFacts
+            {
+                Settings = settings ?? new DiaLibrarySearchParameters(),
+                Files = 2,
+                Library = library,
+                Threshold = "0.01",
+                Precursors =
+                [
+                    Row(PrecursorQuantityKind.Value, PrecursorQuantityKind.Value), Row(PrecursorQuantityKind.Value, PrecursorQuantityKind.NotLooked), Row(PrecursorQuantityKind.Value, PrecursorQuantityKind.NotLooked),
+                    Row(PrecursorQuantityKind.BelowFloor, PrecursorQuantityKind.NotLooked), Row(PrecursorQuantityKind.BelowFloor, PrecursorQuantityKind.NotLooked), Row(PrecursorQuantityKind.NotLooked, PrecursorQuantityKind.BelowFloor),
+                ],
+                ContaminantsWritten = contaminantsWritten,
+            });
+        }
+
+        /// <summary>
+        /// A DIA search's section says what its defaults do: that a quantity is estimated over every file, where on the peak, from
+        /// which fragments and on what scale, what the MS1 quantity is, and what each blank means, counted.
+        /// </summary>
+        [Test]
+        public static void ADiaSearchSaysHowItsPrecursorsWereQuantified()
+        {
+            string text = Dia();
+
+            Assert.That(text, Does.Contain("## DIA quantification").And.Not.Contain("## Label-free").And.Not.Contain("Not quantified"));
+            Assert.That(text, Does.Contain("`AllDiaPeptides.tsv` and `AllDiaProteinGroups.tsv` hold no quantity."));
+            Assert.That(text, Does.Contain("**Samples.** No experimental design is read: each of the 2 spectra files is its own sample."));
+            Assert.That(text, Does.Contain("**The library.** Predicted by this search from the protein databases."));
+            Assert.That(text, Does.Contain("6 target precursor rows at a q-value of at most 0.01, both in the file and across the files searched together. Contaminants are quantified and written."));
+            Assert.That(text, Does.Contain("estimated from its fragments and its MS1 signal in every file together, so it can change when files are added or left out."));
+            Assert.That(text, Does.Contain("**The fragments** are the same in every file: the 12 most often among the files' own top 12."));
+            Assert.That(text, Does.Contain("the most intense peak within the file's fragment tolerance"));
+            Assert.That(text, Does.Contain("times scans and not time").And.Contain("Compare one precursor between files, not one precursor with another."));
+            Assert.That(text, Does.Contain("nothing rose above the floor (0)"));
+            Assert.That(text, Does.Contain("`Quantity State` holds 3 `Value`, 2 `BelowFloor` and 1 `NotLooked`; `MS1 Quantity State` holds 1 `Value`, 1 `BelowFloor` and 4 `NotLooked`."));
+            Assert.That(text, Does.Contain("1. Solntsev, S. K.;").And.Not.Contain("{"));
+            Assert.That(Dia(library: "mine.msl", contaminantsWritten: false), Does.Contain("`mine.msl`, given to the search.").And.Contain("Contaminants are left out."));
+        }
+
+        /// <summary>A search whose settings read the fragments otherwise says so.</summary>
+        [Test]
+        public static void ADiaSearchSaysTheFragmentRuleItUsed()
+        {
+            string text = Dia(new DiaLibrarySearchParameters(TopFragmentCount: 10, MostIntenseFragmentPeak: false));
+
+            Assert.That(text, Does.Contain("the 12 most often among the files' own top 10."));
+            Assert.That(text, Does.Contain("the peak nearest its m/z within"));
+        }
 
         [Test]
         public static void TheDefaultsAreSaidAsTheSearchMadeThem()

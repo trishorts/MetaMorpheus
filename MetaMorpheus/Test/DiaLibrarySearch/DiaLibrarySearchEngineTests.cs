@@ -71,6 +71,7 @@ public class DiaLibrarySearchEngineTests
 
         var results = Search(run);
 
+        Assert.That(results.MinutesPerScan, Is.EqualTo(SyntheticDiaRun.CycleMinutes).Within(1e-9));
         var found = results.Matches.Where(m => !m.IsDecoy && m.QValue <= 0.01).Select(m => m.FullSequence).ToHashSet();
         int planted = run.PlantedSequences.Count;
         Assert.That(planted, Is.GreaterThan(100), "the fixture must plant enough precursors to mean something");
@@ -1589,60 +1590,78 @@ public class DiaLibrarySearchEngineTests
         return ((DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, EndpointMap, parameters, commonParameters ?? new CommonParameters(), [], []).Run()).Matches;
     }
 
-    private static bool Quantified(DiaPrecursorMatch match) => !match.IsDecoy && match.QValue <= DiaLibrarySearchEngine.QuantityQValue;
-
     /// <summary>
-    /// A target passing a run q-value of 5% carries what its quantity across runs is made from: each scored fragment's area
-    /// within the peak (mzLib's FragmentQuantity.Area) and its correlation with the elution profile, and its MS1 quantity.
-    /// The areas that are measurements sum to the unselected quantity, so nothing changes until a rule selects fragments.
-    /// Decoys and failing targets carry none: the candidates are too many to carry them. (Noise, so that decoys are scored.)
+    /// A target that can be reported carries what its quantity across runs is made from: the traces round its apex of the library's
+    /// own strongest fragments, which of them this run scored, and its MS1 trace and quantity. Each trace holds what its scan does,
+    /// scan by scan. Decoys and other targets carry none: the candidates are too many. A looser reporting threshold reads more.
+    /// (Noise, so that decoys are scored and targets spread across q-values.)
     /// </summary>
-    [Test]
-    public void APassingTargetCarriesItsFragmentAreasCorrelationsAndMs1Quantity()
+    [TestCase(0.05)]
+    [TestCase(0.5)]
+    public void AReportableTargetCarriesItsTracesAndMs1Quantity(double threshold)
     {
         var run = SyntheticDiaRun.Build(100, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, withMs1: true, noisePeaksPerScan: 3000);
+        var parameters = new DiaLibrarySearchParameters(TopFragmentCount: 4);
+        const int side = CrossRunSignals.ScansEachSide;
 
-        var matches = Search(run, new DiaLibrarySearchParameters());
+        var matches = Search(run, parameters, new CommonParameters(filterThreshold: threshold));
 
-        var quantified = matches.Where(Quantified).ToList();
-        Assert.That(quantified, Has.Count.GreaterThan(60));
-        foreach (var match in quantified)
+        bool Reportable(DiaPrecursorMatch match) => !match.IsDecoy && match.QValue <= threshold;
+        var reportable = matches.Where(Reportable).ToList();
+        Assert.That(reportable, Has.Count.GreaterThan(60));
+        Assert.That(reportable.Any(m => m.QValue > 0.05), Is.EqualTo(threshold > 0.05));
+        var tolerance = new PpmTolerance(parameters.FragmentTolerancePpm);
+        foreach (var match in reportable)
         {
-            Assert.That(match.FragmentAreas, Is.Not.Null);
-            Assert.That(match.FragmentCorrelations, Has.Length.EqualTo(match.FragmentAreas!.Length).And.Length.InRange(3, 12));
-            Assert.That(match.FragmentIndices, Has.Length.EqualTo(match.FragmentAreas.Length).And.Ordered.Ascending.And.Unique);
-            Assert.That(match.FragmentAreas.Where(float.IsFinite).Sum(a => (double)a), Is.EqualTo(match.Quantity).Within(1e-5).Percent);
-            Assert.That(match.FragmentCorrelations, Is.All.InRange(-1f, 1f));
-            Assert.That(match.Ms1Quantity, Is.Not.Null);
+            var entry = run.Library.Single(e => e.FullSequence == match.FullSequence && e.ChargeState == match.Charge);
+            int[] ions = DiaLibrarySearchEngine.QuantityIons(entry, parameters);
+            Assert.That(match.Traces!.Fragments, Has.Length.EqualTo(ions.Length));
+            Assert.That(match.Traces.Apex, Is.EqualTo(side));
+            var strongest = ions.OrderByDescending(i => entry.MatchedFragmentIons[i].Intensity).Take(4);
+            Assert.That(ions.Where((_, k) => match.Traces.Scored[k]), Is.EquivalentTo(strongest), "the fragments scored are the library's strongest 4");
+            var apex = run.Scans.Single(s => s.OneBasedScanNumber == match.ApexScanNumber);
+            var window = run.Scans.Where(s => s.MsnOrder == 2 && s.IsolationRange.Minimum == apex.IsolationRange.Minimum).OrderBy(s => s.RetentionTime).ToList();
+            foreach (int step in new[] { -1, 0, 2 })
+            {
+                var spectrum = window[window.IndexOf(apex) + step].MassSpectrum;
+                double[] expected = ions.Select(i => spectrum.XArray.Zip(spectrum.YArray).Where(p => tolerance.Within(p.First, entry.MatchedFragmentIons[i].Mz))
+                    .Select(p => p.Second).DefaultIfEmpty(0).Max()).ToArray();
+                Assert.That(match.Traces.Fragments.Select(t => (double)t[side + step]), Is.EqualTo(expected).Within(1e-4).Percent);
+            }
             Assert.That(match.Ms1Quantity!.Value.Floor, Is.EqualTo(DiaLibrarySearchEngine.QuantityFloor));
         }
-        var planted = quantified.Where(m => run.PlantedSequences.Contains(m.FullSequence)).ToList();
-        Assert.That(planted.Select(m => m.Ms1Quantity!.Value.Kind), Is.All.EqualTo(PrecursorQuantityKind.Value), "each planted precursor's M0 elutes");
+        Assert.That(reportable.Any(m => m.Traces!.Scored.Contains(false)), "more fragments are read than scored");
+        var planted = reportable.Where(m => run.PlantedSequences.Contains(m.FullSequence)).ToList();
+        Assert.That(planted.Select(m => m.Traces!.Ms1[side]), Is.All.GreaterThan(0), "each planted precursor's M0 elutes");
         Assert.That(planted.Select(m => m.Ms1Quantity!.Value.Value), Is.All.GreaterThan(0));
-        var others = matches.Where(m => !Quantified(m)).ToList();
-        Assert.That(others.Count(m => m.IsDecoy), Is.GreaterThan(60));
-        Assert.That(others.Select(m => m.FragmentAreas ?? m.FragmentCorrelations), Is.All.Null);
+        var others = matches.Where(m => !Reportable(m)).ToList();
+        Assert.That(others.Count(m => m.IsDecoy), Is.GreaterThan(40));
+        Assert.That(others.Select(m => m.Traces), Is.All.Null);
         Assert.That(others.Select(m => m.Ms1Quantity), Is.All.Null);
     }
 
     /// <summary>
-    /// A search reporting above a run q-value of 5% (CommonParameters.FilterThreshold) reads every target it can report, so no
-    /// reported row's quantity is blank for want of a read. (Noise, so that targets spread across q-values.)
+    /// The fragments whose traces are read are the library's strongest 24 that the fragment rule allows, in the entry's order; all of
+    /// them when fewer than 3 are allowed, or when the rule is off.
     /// </summary>
     [Test]
-    public void AReportingThresholdAboveFivePercentIsReadToo()
+    public void TheQuantitysFragmentsAreTheLibrarysStrongest()
     {
-        var run = SyntheticDiaRun.Build(100, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 4) != 0, withMs1: true, noisePeaksPerScan: 3000);
+        static MslFragmentIon Ion(int i, double mz) => new() { Mz = (float)mz, Intensity = (i * 7) % 31 + 1, ProductType = Omics.Fragmentation.ProductType.y, FragmentNumber = 3 + i, Charge = 1 };
+        static MslLibraryEntry Entry(IEnumerable<MslFragmentIon> ions) => new() { FullSequence = "PEPTIDEK", BaseSequence = "PEPTIDEK", ChargeState = 2, MatchedFragmentIons = ions.ToList() };
+        var parameters = new DiaLibrarySearchParameters();
+        var thirty = Entry(Enumerable.Range(0, 30).Select(i => Ion(i, i < 2 ? 150 : 300 + i))); // the first two are below m/z 200
 
-        var matches = Search(run, new DiaLibrarySearchParameters(), new CommonParameters(filterThreshold: 0.5));
+        int[] read = DiaLibrarySearchEngine.QuantityIons(thirty, parameters);
 
-        var reportable = matches.Where(m => !m.IsDecoy && m.QValue <= 0.5).ToList();
-        Assert.That(reportable.Count(m => m.QValue > DiaLibrarySearchEngine.QuantityQValue), Is.GreaterThan(0), "targets between 5% and the threshold");
-        Assert.That(reportable.Select(m => m.FragmentAreas), Is.All.Not.Null);
+        Assert.That(read, Is.EqualTo(Enumerable.Range(2, 28).OrderByDescending(i => thirty.MatchedFragmentIons[i].Intensity).Take(24).Order()));
+        Assert.That(DiaLibrarySearchEngine.QuantityIons(Entry(thirty.MatchedFragmentIons.Take(4)), parameters), Is.EqualTo(new[] { 0, 1, 2, 3 }));
+        Assert.That(DiaLibrarySearchEngine.QuantityIons(Entry(thirty.MatchedFragmentIons.Take(5)), parameters), Is.EqualTo(new[] { 2, 3, 4 }));
+        Assert.That(DiaLibrarySearchEngine.QuantityIons(Entry(thirty.MatchedFragmentIons.Take(5)), parameters with { DiaNnFragmentFilter = false }), Is.EqualTo(new[] { 0, 1, 2, 3, 4 }));
     }
 
     /// <summary>
-    /// The areas are read again after the q-values, from the scans the run already holds, and only for the targets that pass:
+    /// The traces are read again after the q-values, from the scans the run already holds, and only for the targets that pass:
     /// every match, q-value and apex is the same with them and without. Calibration runs without them. (Two searches of the
     /// same run already differ in a score's last digits, so scores are compared to 1e-12.)
     /// </summary>
@@ -1651,49 +1670,17 @@ public class DiaLibrarySearchEngineTests
     {
         var run = SyntheticDiaRun.Build(100, entry => !entry.IsDecoy && SyntheticDiaRun.Bucket(entry, 2) == 0, withMs1: true);
 
-        var with = Search(run, new DiaLibrarySearchParameters());
-        var without = Search(run, new DiaLibrarySearchParameters(QuantifyPrecursors: false));
+        var threshold = new CommonParameters(filterThreshold: 0.05);
+        var with = Search(run, new DiaLibrarySearchParameters(), threshold);
+        var without = Search(run, new DiaLibrarySearchParameters(QuantifyPrecursors: false), threshold);
 
         Assert.That(with.Select(m => (m.PrecursorIndex, m.IsDecoy, m.QValue, m.ApexScanNumber, m.Quantity)),
             Is.EqualTo(without.Select(m => (m.PrecursorIndex, m.IsDecoy, m.QValue, m.ApexScanNumber, m.Quantity))));
         Assert.That(with.Select(m => m.Score), Is.EqualTo(without.Select(m => m.Score)).Within(1e-12));
-        Assert.That(with.Count(m => m.FragmentAreas is not null), Is.GreaterThan(40));
-        Assert.That(without.Select(m => m.FragmentAreas ?? m.FragmentCorrelations), Is.All.Null);
+        Assert.That(with.Count(m => m.Traces is not null), Is.GreaterThan(40));
+        Assert.That(without.Select(m => m.Traces), Is.All.Null);
         Assert.That(without.Select(m => m.Ms1Quantity), Is.All.Null);
         Assert.That(DiaIrtSelfCalibration.CalibrationParameters(new DiaLibrarySearchParameters()).QuantifyPrecursors, Is.False);
-    }
-
-    /// <summary>
-    /// With DIA-NN's interference correction (QuantityInterferenceCorrection), a fragment's area is what remains once its trace
-    /// is clipped to its ratio to the best fragment (FragmentQuantity.InterferenceCorrectedAreas). Under heavy noise some areas
-    /// change; the correlations that choose the fragments do not, and neither does which targets are read.
-    /// </summary>
-    [Test]
-    public void InterferenceCorrectionChangesTheAreasNotTheCorrelations()
-    {
-        var run = SyntheticDiaRun.Build(100, entry => !entry.IsDecoy, noisePeaksPerScan: 3000);
-
-        var plain = Search(run, new DiaLibrarySearchParameters()).Where(m => m.FragmentAreas is not null).ToDictionary(m => m.PrecursorIndex);
-        var corrected = Search(run, new DiaLibrarySearchParameters(QuantityInterferenceCorrection: true)).Where(m => m.FragmentAreas is not null).ToList();
-
-        Assert.That(corrected, Has.Count.GreaterThan(40));
-        Assert.That(corrected.Select(m => m.PrecursorIndex), Is.EquivalentTo(plain.Keys));
-        Assert.That(corrected.Select(m => m.FragmentCorrelations), Is.EqualTo(corrected.Select(m => plain[m.PrecursorIndex].FragmentCorrelations)));
-        int changed = corrected.Count(m => !m.FragmentAreas!.SequenceEqual(plain[m.PrecursorIndex].FragmentAreas!));
-        Assert.That(changed, Is.GreaterThan(corrected.Count / 4));
-    }
-
-    /// <summary>A quantity sums at least FragmentQuantity.MinimumFragments fragments, and a correlation gate is from 0 to 1.</summary>
-    [Test]
-    public void TheQuantityRuleIsChecked()
-    {
-        Assert.That(new DiaLibrarySearchParameters(QuantityFragmentCount: 3).QuantityFragmentCount, Is.EqualTo(3));
-        Assert.That(new DiaLibrarySearchParameters(QuantityCorrelationGate: 1).QuantityCorrelationGate, Is.EqualTo(1));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new DiaLibrarySearchParameters(QuantityFragmentCount: 2));
-        Assert.Throws<ArgumentOutOfRangeException>(() => _ = new DiaLibrarySearchParameters() with { QuantityFragmentCount = 2 });
-        Assert.Throws<ArgumentOutOfRangeException>(() => new DiaLibrarySearchParameters(QuantityCorrelationGate: -0.1));
-        Assert.Throws<ArgumentOutOfRangeException>(() => _ = new DiaLibrarySearchParameters() with { QuantityCorrelationGate = 1.5 });
-        Assert.Throws<ArgumentOutOfRangeException>(() => new DiaLibrarySearchParameters(QuantityCorrelationGate: double.NaN));
     }
 
     /// <summary>
