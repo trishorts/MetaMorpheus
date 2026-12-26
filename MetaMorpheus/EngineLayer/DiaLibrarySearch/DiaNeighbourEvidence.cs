@@ -368,6 +368,20 @@ public static class DiaNeighbourEvidence
     }
 
     /// <summary>
+    /// Appends <see cref="DiaMobilityAgreement.ColumnNames"/> to every measured row, or to none when no row's scans have mobility, and returns what it did.
+    /// </summary>
+    private static string AppendMobility(IReadOnlyList<DiaPrecursorMatch> matches, double[]?[] columns, int[] measured, Func<DiaPrecursorMatch, double[]?> mobilityOf, int threads)
+    {
+        double[]?[] mobility = measured.AsParallel().AsOrdered().WithDegreeOfParallelism(threads).Select(i => mobilityOf(matches[i])).ToArray();
+        int found = mobility.Count(m => m is not null);
+        if (found == 0)
+            return "mobility agreement left out: no scan has mobility";
+        for (int k = 0; k < measured.Length; k++)
+            columns[measured[k]] = [.. columns[measured[k]]!, .. mobility[k] ?? [DiaMobilityAgreement.Absent, 0, 0, 0]];
+        return $"mobility agreement: {found} of {measured.Length} precursors measured";
+    }
+
+    /// <summary>
     /// Re-orders rows by out-of-fold trees learning target against decoy from the score and the columns.
     /// </summary>
     /// <param name="groupKeys">Rows sharing a key, such as a peptide's charge states, stay in one fold.</param>
@@ -402,10 +416,12 @@ public static class DiaNeighbourEvidence
     /// </param>
     /// <param name="proteinKey">The protein an accession counts toward (<see cref="DiaLibrarySearchParameters.ProteinKey"/>).</param>
     /// <param name="peptidoformRtMinutes">With it, each measured row also gets <see cref="PeptidoformColumnNames"/>: rivals' apexes within this many minutes.</param>
+    /// <param name="mobilityOf">With it, each measured row also gets <see cref="DiaMobilityAgreement.ColumnNames"/>: a match's columns, or null when its scans have no mobility.</param>
     /// <returns>The matches in their input order, with their scores reassigned.</returns>
     public static List<DiaPrecursorMatch> Apply(IReadOnlyList<DiaPrecursorMatch> matches, Func<int, PrecursorIons?> ionsOf, IReadOnlyList<(double Low, double High)> windowBounds,
         IReadOnlyList<MsDataScan[]> windowScans, double rtToleranceMinutes, double tolerancePpm, int apexHalfWidthScans, bool mostIntensePeak, int topFragments, int seed, int threads = 1, Action<string>? report = null,
-        double? peptidoformRtMinutes = null, Func<int, (string? Accession, string BaseSequence)?>? proteinOf = null, Func<string, string>? proteinKey = null)
+        double? peptidoformRtMinutes = null, Func<int, (string? Accession, string BaseSequence)?>? proteinOf = null, Func<string, string>? proteinKey = null,
+        Func<DiaPrecursorMatch, double[]?>? mobilityOf = null)
     {
         double[]?[] columns = MeasureAll(matches, ionsOf, windowBounds, windowScans, rtToleranceMinutes, tolerancePpm, apexHalfWidthScans, mostIntensePeak, topFragments, threads, peptidoformRtMinutes);
         int[] measured = Enumerable.Range(0, matches.Count).Where(i => columns[i] is not null).ToArray();
@@ -418,6 +434,11 @@ public static class DiaNeighbourEvidence
             // Appended before the report: ?. skips its argument, and the column with it, when there is no report
             string proteinSupport = AppendProteinSupport(matches, columns, measured, q, proteinOf, proteinKey);
             report?.Invoke(proteinSupport);
+        }
+        if (mobilityOf is not null)
+        {
+            string mobility = AppendMobility(matches, columns, measured, mobilityOf, threads);
+            report?.Invoke(mobility);
         }
         double keepAtOrAbove = matches.Where((_, i) => q[i] <= KeptQValue).Select(m => m.Score).DefaultIfEmpty(double.PositiveInfinity).Min();
         double[] stacked = Stack(measured.Select(i => matches[i].Score).ToList(), measured.Select(i => columns[i]!).ToList(), measured.Select(i => matches[i].IsDecoy).ToList(),
