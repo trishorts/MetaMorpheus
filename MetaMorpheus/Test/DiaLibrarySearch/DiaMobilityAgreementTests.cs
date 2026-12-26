@@ -68,6 +68,17 @@ public class DiaMobilityAgreementTests
         Assert.That(columns[3], Is.EqualTo(4000.0 / 9000).Within(1e-9));
     }
 
+    /// <summary>One stray MS1 point at the window's mobility limit is smoothed as any other, so it does not take over the precursor's higher peak.</summary>
+    [TestCase(Low)]
+    [TestCase(High)]
+    public void AStrayPointAtTheWindowsLimitDoesNotMoveThePrecursor(double stray)
+    {
+        double[] columns = Measure([FragmentsAt(0.95)], PrecursorAt(0.95), Scan((700, 2000, stray)));
+
+        Assert.That(columns[0], Is.Zero);
+        Assert.That(columns[3], Is.EqualTo(1).Within(1e-9));
+    }
+
     /// <summary>The scans round the apex are summed, and a peak out of m/z tolerance is not read.</summary>
     [Test]
     public void ScansAreSummedAndOtherIonsAreNotRead() =>
@@ -79,7 +90,8 @@ public class DiaMobilityAgreementTests
     public void MissingSignalNeverLooksLikeAgreement()
     {
         var elsewhere = Scan((900, 1000, 0.95));
-        foreach (double[] columns in new[] { Measure([FragmentsAt(0.95)]), Measure([FragmentsAt(0.95)], elsewhere), Measure([FragmentsAt(0.95)], PrecursorAt(High + 0.02)) })
+        foreach (double[] columns in new[] { Measure([FragmentsAt(0.95)]), Measure([FragmentsAt(0.95)], elsewhere),
+            Measure([FragmentsAt(0.95)], PrecursorAt(High + 0.002)), Measure([FragmentsAt(0.95)], PrecursorAt(Low - 0.002)) })
             AssertColumns(columns, DiaMobilityAgreement.Absent, 1, 0, 0);
         AssertColumns(Measure([elsewhere], PrecursorAt(0.95)), DiaMobilityAgreement.Absent, 0, 0, 0);
     }
