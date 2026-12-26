@@ -53,8 +53,8 @@ internal sealed class DiaCrossRunQuantities : IDisposable
     }
 
     /// <summary>
-    /// The matches with their quantity (<see cref="DiaPrecursorMatch.Ms2Quantity"/>): below the floor when no fragment gave a
-    /// signal, and nothing looked at when the engine read no traces.
+    /// The matches with their quantity (<see cref="DiaPrecursorMatch.Ms2Quantity"/>): below the floor in a run where no fragment kept
+    /// gave a signal, whatever its MS1 shows, and nothing looked at when the engine read no traces.
     /// </summary>
     /// <param name="reported">Each run's reported matches, the runs in the order they were added. No other precursor or run has a say.</param>
     public List<List<DiaPrecursorMatch>> Quantify(IReadOnlyList<IReadOnlyList<DiaPrecursorMatch>> reported, int maxThreads)
@@ -92,14 +92,15 @@ internal sealed class DiaCrossRunQuantities : IDisposable
         });
 
         double[] amounts = CrossRunQuantity.Estimate(fragments, ms1, runs, signals, ms1Follows, maxThreads).Log2Amounts;
-        // An amount compares one precursor's runs only. It is put on the scale of its fragments' summed areas, at the median run
+        // An amount compares one precursor's runs only. It is put on the scale of its fragments' summed areas, at the median run.
+        // mzLib also gives an amount from MS1 alone. That is no quantity here: a run with no fragment has a sum of 0, and becomes NaN
         for (int p = 0; p < precursors.Length; p++)
         {
-            var offsets = Enumerable.Range(p * runs, runs).Select(c => Math.Log2(fragments.AsSpan(c * signals, signals).ToArray().Sum()) - amounts[c])
-                .Where(double.IsFinite).ToArray();
+            double[] sums = fragments.AsSpan(p * runs * signals, runs * signals).ToArray().Chunk(signals).Select(run => run.Sum()).ToArray();
+            var offsets = sums.Select((sum, r) => Math.Log2(sum) - amounts[p * runs + r]).Where(double.IsFinite).ToArray();
             double offset = offsets.Length > 0 ? offsets.Median() : double.NaN;
-            for (int c = p * runs; c < (p + 1) * runs; c++)
-                amounts[c] = Math.Pow(2, amounts[c] + offset);
+            for (int r = 0; r < runs; r++)
+                amounts[p * runs + r] = sums[r] > 0 ? Math.Pow(2, amounts[p * runs + r] + offset) : double.NaN;
         }
         return reported.Select((run, r) => run.Select(match =>
         {

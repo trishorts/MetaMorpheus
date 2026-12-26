@@ -139,7 +139,8 @@ public class DiaCrossRunQuantitiesTests
     /// <summary>
     /// MS1 is believed by its kind. Three of four precursors here have an MS1 signal that is another peptide's (its top elsewhere,
     /// its height at random). The fourth's is far better than its fragments, and brings it close to the truth, the same amount in
-    /// every run, all the same. With this many precursors MS1 has a weight, and alone, with no fragment, it is still no value.
+    /// every run, all the same. With this many precursors MS1 has a weight, and alone, with no fragment in a run, it is still no value
+    /// there, whether or not the precursor has fragments in other runs.
     /// </summary>
     [Test]
     public void AnMs1SignalIsWeighedByWhetherItFollowsTheFragments()
@@ -164,10 +165,11 @@ public class DiaCrossRunQuantitiesTests
                 },
             };
         }
-        var silent = Match(precursors, 1000);
-        silent = silent with { Traces = silent.Traces! with { Fragments = silent.Traces.Fragments.Select(t => new float[t.Length]).ToArray() } };
+        static DiaPrecursorMatch Ms1Only(DiaPrecursorMatch match) =>
+            match with { Traces = match.Traces! with { Fragments = match.Traces.Fragments.Select(t => new float[t.Length]).ToArray() } };
 
-        var quantified = Quantify(Enumerable.Range(0, runs).Select(_ => Enumerable.Range(0, precursors).Select(Noisy).Append(silent).ToList()).ToArray());
+        var quantified = Quantify(Enumerable.Range(0, runs).Select(r => Enumerable.Range(0, precursors).Select(Noisy)
+            .Append(Ms1Only(Match(precursors, 1000))).Append(r == 0 ? Ms1Only(Match(precursors + 1, 1000)) : Match(precursors + 1, 1000)).ToList()).ToArray());
 
         double[] errors = Enumerable.Range(0, precursors / 4).SelectMany(k =>
         {
@@ -176,6 +178,9 @@ public class DiaCrossRunQuantitiesTests
         }).Order().ToArray();
         Assert.That(errors[errors.Length / 2], Is.LessThan(0.04), "log2; 0.07 when every MS1 value is one kind");
         Assert.That(quantified.Select(run => run[precursors].Ms2Quantity!.Value.Kind), Is.All.EqualTo(PrecursorQuantityKind.BelowFloor));
+        Assert.That(quantified[0][precursors + 1].Ms2Quantity!.Value.Kind, Is.EqualTo(PrecursorQuantityKind.BelowFloor), "its other runs have fragments");
+        Assert.That(quantified[0][precursors + 1].Ms2Quantity!.Value.Value, Is.NaN);
+        Assert.That(quantified.Skip(1).Select(run => run[precursors + 1].Ms2Quantity!.Value.Kind), Is.All.EqualTo(PrecursorQuantityKind.Value));
     }
 
     /// <summary>The traces' file is in the folder while the runs are read, and gone afterwards. Runs added and runs reported must agree.</summary>
