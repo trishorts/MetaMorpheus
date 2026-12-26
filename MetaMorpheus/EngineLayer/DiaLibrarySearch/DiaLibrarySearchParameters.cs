@@ -270,9 +270,8 @@ namespace EngineLayer.DiaLibrarySearch;
 /// <param name="MobilityPeaks">
 /// With <see cref="NeighbourEvidence"/>: a scan's peaks with their ion mobility, by its one-based number, or null for a scan
 /// without. The neighbour trees then also see whether a precursor and its fragments share one mobility
-/// (<see cref="DiaMobilityAgreement"/>). Every other step reads the run's own scans, summed over mobility. Null, the default,
-/// leaves the columns out, and so does a run in which no scan has mobility.
-/// It is called from several threads at once.
+/// (<see cref="DiaMobilityAgreement"/>); a run without mobility is scored as if this were null, the default. Called from
+/// several threads at once.
 /// </param>
 public sealed record DiaLibrarySearchParameters(double FragmentTolerancePpm = 20, double IrtHalfWindow = 20,
     int TopFragmentCount = 12, int ApexHalfWidthScans = 3, int PrecursorSampleStride = 1, int MaxApexCandidates = 30, double ClassifierTrainingQValue = 0.01,

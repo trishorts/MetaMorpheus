@@ -368,6 +368,20 @@ public static class DiaNeighbourEvidence
     }
 
     /// <summary>
+    /// Appends <see cref="DiaMobilityAgreement.ColumnNames"/> to every measured row, or to none when no row's scans have mobility, and returns what it did.
+    /// </summary>
+    private static string AppendMobility(IReadOnlyList<DiaPrecursorMatch> matches, double[]?[] columns, int[] measured, Func<DiaPrecursorMatch, double[]?> mobilityOf, int threads)
+    {
+        double[]?[] mobility = measured.AsParallel().AsOrdered().WithDegreeOfParallelism(threads).Select(i => mobilityOf(matches[i])).ToArray();
+        int found = mobility.Count(m => m is not null);
+        if (found == 0)
+            return "mobility agreement left out: no scan has mobility";
+        for (int k = 0; k < measured.Length; k++)
+            columns[measured[k]] = [.. columns[measured[k]]!, .. mobility[k] ?? [DiaMobilityAgreement.Absent, 0, 0, 0]];
+        return $"mobility agreement: {found} of {measured.Length} precursors measured";
+    }
+
+    /// <summary>
     /// Re-orders rows by out-of-fold trees learning target against decoy from the score and the columns.
     /// </summary>
     /// <param name="groupKeys">Rows sharing a key, such as a peptide's charge states, stay in one fold.</param>
@@ -423,7 +437,7 @@ public static class DiaNeighbourEvidence
         }
         if (mobilityOf is not null)
         {
-            string mobility = DiaMobilityAgreement.Append(matches, columns, measured, mobilityOf, threads);
+            string mobility = AppendMobility(matches, columns, measured, mobilityOf, threads);
             report?.Invoke(mobility);
         }
         double keepAtOrAbove = matches.Where((_, i) => q[i] <= KeptQValue).Select(m => m.Score).DefaultIfEmpty(double.PositiveInfinity).Min();

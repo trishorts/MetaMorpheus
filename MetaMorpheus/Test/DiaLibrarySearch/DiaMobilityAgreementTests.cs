@@ -23,98 +23,65 @@ namespace Test.DiaLibrarySearch;
 [ExcludeFromCodeCoverage]
 public class DiaMobilityAgreementTests
 {
-    private const double Low = 0.8, High = 1.1, Ppm = 15;
-    private static readonly double[] Fragments = [300, 400, 500, 600];
-    private static readonly double[] Precursor = [700, 700.5, 701];
+    private const double Low = 0.8, High = 1.1;
+    private static readonly PpmTolerance Tolerance = new(15);
+    private static readonly double[] Fragments = [300, 400, 500, 600], Isotopes = [700, 700.5, 701];
 
     private static MobilityPeaks Scan(params (double Mz, double Intensity, double OneOverK0)[] peaks)
     {
         var sorted = peaks.OrderBy(p => p.Mz).ToArray();
-        return new MobilityPeaks(sorted.Select(p => p.Mz).ToArray(), sorted.Select(p => p.Intensity).ToArray(), sorted.Select(p => (float)p.OneOverK0).ToArray(), Low, High);
+        return new MobilityPeaks(new MzSpectrum(sorted.Select(p => p.Mz).ToArray(), sorted.Select(p => p.Intensity).ToArray(), false),
+            sorted.Select(p => (float)p.OneOverK0).ToArray(), new DoubleRange(Low, High));
     }
 
     private static MobilityPeaks FragmentsAt(double oneOverK0, params (double, double, double)[] others) =>
         Scan([.. Fragments.Select(mz => (mz, 1000.0, oneOverK0)), .. others]);
 
-    private static MobilityPeaks PrecursorAt(double oneOverK0) => Scan([.. Precursor.Select(mz => (mz, 1000.0, oneOverK0))]);
+    private static MobilityPeaks PrecursorAt(double oneOverK0) => Scan([.. Isotopes.Select(mz => (mz, 1000.0, oneOverK0))]);
 
-    private static Dictionary<string, double> Measure(MobilityPeaks[] ms2, MobilityPeaks[] ms1)
+    private static double[] Measure(MobilityPeaks[] ms2, params MobilityPeaks[] ms1)
     {
-        double[] values = DiaMobilityAgreement.Measure(Fragments, Ppm, ms2, Precursor, Ppm, ms1);
-        Assert.That(values, Has.Length.EqualTo(DiaMobilityAgreement.ColumnNames.Length));
-        Assert.That(values, Has.All.Matches<double>(double.IsFinite));
-        return DiaMobilityAgreement.ColumnNames.Zip(values).ToDictionary(p => p.First, p => p.Second);
+        double[] columns = DiaMobilityAgreement.Measure(Fragments, Tolerance, ms2, Isotopes, Tolerance, ms1);
+        Assert.That(columns, Has.Length.EqualTo(DiaMobilityAgreement.ColumnNames.Length));
+        return columns;
     }
 
-    [Test]
-    public void AtOneMobilityEverythingAgrees()
-    {
-        var c = Measure([FragmentsAt(0.95)], [PrecursorAt(0.95)]);
+    private static void AssertColumns(double[] columns, double difference, double coherence, double ms1Correlation, double share) =>
+        Assert.That(columns, Is.EqualTo(new[] { difference, coherence, ms1Correlation, share }).Within(1e-9));
 
-        Assert.That(c["MobilityDifference"], Is.Zero);
-        Assert.That(c["MobilityCoherence"], Is.EqualTo(1).Within(1e-9));
-        Assert.That(c["MobilityMs1Correlation"], Is.EqualTo(1).Within(1e-9));
-        Assert.That(c["MobilityShareNarrow"], Is.EqualTo(1));
-        Assert.That(c["MobilityFragmentWidth"], Is.EqualTo(c["MobilityMs1Width"]).And.LessThan(0.01));
-    }
+    /// <summary>A precursor and fragments at one mobility agree, wherever it lies in the window, its edges included; 0.05 apart they do not.</summary>
+    [TestCase(0.95, 0.95, 0, 1, 1)]
+    [TestCase(Low, Low, 0, 1, 1)]
+    [TestCase(High, High, 0, 1, 1)]
+    [TestCase(0.95, 0.90, 0.05, 0, 0)]
+    public void ThePrecursorAgreesOnlyAtItsFragmentsMobility(double fragments, double precursor, double difference, double ms1Correlation, double share) =>
+        AssertColumns(Measure([FragmentsAt(fragments)], PrecursorAt(precursor)), difference, 1, ms1Correlation, share);
 
-    /// <summary>The precursor of another ion, 0.05 away: the fragments still agree with one another, and not with it.</summary>
-    [Test]
-    public void APrecursorAtAnotherMobilityDisagrees()
-    {
-        var c = Measure([FragmentsAt(0.95)], [PrecursorAt(0.90)]);
-
-        Assert.That(c["MobilityDifference"], Is.EqualTo(0.05).Within(1e-9));
-        Assert.That(c["MobilityCoherence"], Is.EqualTo(1).Within(1e-9));
-        Assert.That(c["MobilityMs1Correlation"], Is.LessThan(0.1));
-        Assert.That(c["MobilityShareWide"], Is.Zero);
-    }
-
-    /// <summary>One fragment's m/z also holds a stronger ion of another mobility. The joint peak stays with the other three.</summary>
+    /// <summary>One fragment's m/z also holds a stronger ion of another mobility: the agreement drops, and the joint peak stays with the other three.</summary>
     [Test]
     public void AnInterferingIonLowersTheAgreementAndDoesNotMoveThePeak()
     {
-        var clean = Measure([FragmentsAt(0.95)], [PrecursorAt(0.95)]);
-        var interfered = Measure([FragmentsAt(0.95, (400.001, 5000, 0.86))], [PrecursorAt(0.95)]);
+        double[] columns = Measure([FragmentsAt(0.95, (400.001, 5000, 0.86))], PrecursorAt(0.95));
 
-        Assert.That(interfered["MobilityDifference"], Is.Zero);
-        Assert.That(interfered["MobilityCoherence"], Is.LessThan(clean["MobilityCoherence"] - 0.1));
-        Assert.That(interfered["MobilityShareNarrow"], Is.EqualTo(4000.0 / 9000).Within(1e-9));
+        Assert.That(columns[0], Is.Zero);
+        Assert.That(columns[1], Is.LessThan(0.9));
+        Assert.That(columns[3], Is.EqualTo(4000.0 / 9000).Within(1e-9));
     }
 
-    /// <summary>Peaks of one ion split in mobility, or spread over the three scans, are summed; a peak out of m/z tolerance is not read.</summary>
+    /// <summary>The scans round the apex are summed, and a peak out of m/z tolerance is not read.</summary>
     [Test]
-    public void ScansAreSummedAndOtherIonsAreNotRead()
-    {
-        var once = Measure([FragmentsAt(0.95)], [PrecursorAt(0.95)]);
-        var thrice = Measure([FragmentsAt(0.95), FragmentsAt(0.95), FragmentsAt(0.95, (400.1, 1e6, 0.85))], [PrecursorAt(0.95), PrecursorAt(0.95)]);
+    public void ScansAreSummedAndOtherIonsAreNotRead() =>
+        AssertColumns(Measure([Scan((300, 1000, 0.95), (400, 1000, 0.95)), Scan((400.1, 1e6, 0.85), (500, 1000, 0.95), (600, 1000, 0.95))],
+            Scan((900, 1000, 0.95)), PrecursorAt(0.95)), 0, 1, 1, 1);
 
-        foreach (var (name, value) in once)
-            Assert.That(thrice[name], Is.EqualTo(value).Within(1e-9), name);
-    }
-
-    /// <summary>What is missing reads as the absent value, never as a difference of 0.</summary>
+    /// <summary>No MS1 scan, no precursor in it or only outside the window's range, or no fragment: never a difference of 0.</summary>
     [Test]
     public void MissingSignalNeverLooksLikeAgreement()
     {
         var elsewhere = Scan((900, 1000, 0.95));
-        foreach (var c in new[] { Measure([FragmentsAt(0.95)], []), Measure([FragmentsAt(0.95)], [elsewhere]), Measure([elsewhere], [PrecursorAt(0.95)]), Measure([], [PrecursorAt(0.95)]) })
-        {
-            Assert.That(c["MobilityDifference"], Is.EqualTo(DiaMobilityAgreement.Absent));
-            Assert.That(c["MobilityMs1Correlation"], Is.Zero);
-            Assert.That(c["MobilityShareWide"], Is.Zero);
-        }
-        Assert.That(Measure([FragmentsAt(0.95)], [])["MobilityCoherence"], Is.EqualTo(1).Within(1e-9), "the fragments can agree with one another without MS1");
-    }
-
-    /// <summary>The precursor lies outside the window's mobility range, or on its very edge.</summary>
-    [Test]
-    public void TheEdgeOfTheWindowIsHandled()
-    {
-        var outside = Measure([FragmentsAt(High)], [PrecursorAt(High + 0.02)]);
-        Assert.That(outside["MobilityDifference"], Is.EqualTo(DiaMobilityAgreement.Absent), "MS1 is read only inside the window's range");
-        foreach (double edge in new[] { Low, High })
-            Assert.That(Measure([FragmentsAt(edge)], [PrecursorAt(edge)])["MobilityDifference"], Is.Zero);
+        foreach (double[] columns in new[] { Measure([FragmentsAt(0.95)]), Measure([FragmentsAt(0.95)], elsewhere), Measure([FragmentsAt(0.95)], PrecursorAt(High + 0.02)) })
+            AssertColumns(columns, DiaMobilityAgreement.Absent, 1, 0, 0);
+        AssertColumns(Measure([elsewhere], PrecursorAt(0.95)), DiaMobilityAgreement.Absent, 0, 0, 0);
     }
 
     /// <summary>
@@ -125,8 +92,8 @@ public class DiaMobilityAgreementTests
     public void TheTreesReadTheColumns()
     {
         var (matches, apply) = Band();
-        double[] agree = DiaMobilityAgreement.Measure(Fragments, Ppm, [FragmentsAt(0.95)], Precursor, Ppm, [PrecursorAt(0.95)]);
-        double[] disagree = DiaMobilityAgreement.Measure(Fragments, Ppm, [FragmentsAt(0.95)], Precursor, Ppm, [PrecursorAt(0.85)]);
+        double[] agree = Measure([FragmentsAt(0.95)], PrecursorAt(0.95));
+        double[] disagree = Measure([FragmentsAt(0.95)], PrecursorAt(0.85));
         bool Disagrees(DiaPrecursorMatch m) => m.IsDecoy && m.PrecursorIndex % 16 != 0;
         int InTheBandsTop(List<DiaPrecursorMatch> applied) =>
             applied.Where(m => m.PrecursorIndex >= 1000).OrderByDescending(m => m.Score).Take(300).Count(Disagrees);
@@ -185,14 +152,16 @@ public class DiaMobilityAgreementTests
             {
                 asked[number] = true;
                 var spectrum = orders[number].MassSpectrum;
-                return new MobilityPeaks(spectrum.XArray, spectrum.YArray, spectrum.XArray.Select(mz => (float)(0.8 + mz % 0.3)).ToArray(), 0.8, 1.1);
+                return new MobilityPeaks(spectrum, spectrum.XArray.Select(mz => (float)(Low + mz % (High - Low))).ToArray(), new DoubleRange(Low, High));
             }
             List<(int, double, double)> Search(Func<int, MobilityPeaks?>? peaks, int threads) => ((DiaLibrarySearchResults)new DiaLibrarySearchEngine(run.Scans, library, map,
                     new DiaLibrarySearchParameters { MobilityPeaks = peaks }, new CommonParameters(maxThreadsToUsePerFile: threads), [], []).Run())
                 .Matches.Select(m => (m.PrecursorIndex, m.Score, m.QValue)).ToList();
 
             var one = Search(Peaks, 1);
-            Assert.That(asked.Keys.Select(n => orders[n].MsnOrder).Distinct(), Is.EquivalentTo(new[] { 1, 2 }));
+            double[] Times(int order) => asked.Keys.Select(n => orders[n]).Where(s => s.MsnOrder == order).Select(s => s.RetentionTime).ToArray();
+            Assert.That(Times(1).Min(), Is.EqualTo(Times(2).Min()).Within(SyntheticDiaRun.CycleMinutes));
+            Assert.That(Times(1).Max(), Is.EqualTo(Times(2).Max()).Within(SyntheticDiaRun.CycleMinutes));
             Assert.That(Search(Peaks, 4), Is.EqualTo(one));
             Assert.That(Search(_ => null, 4), Is.EqualTo(Search(null, 4)));
             Assert.That(new DiaLibrarySearchParameters().MobilityPeaks, Is.Null, "off by default");

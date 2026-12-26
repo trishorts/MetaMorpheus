@@ -1452,29 +1452,25 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
     }
 
     /// <summary>
-    /// Reads a match's <see cref="DiaMobilityAgreement"/> columns at its apex: its window's apex scan and the MS1 scan nearest
-    /// it, each with the one before and the one after.
+    /// Reads a match's <see cref="DiaMobilityAgreement"/> columns, or null without mobility: from its apex scan, the MS1 scan nearest it, and each one's neighbours.
     /// </summary>
     private Func<DiaPrecursorMatch, double[]?> MobilityColumns(MsDataScan[][] windowScans)
     {
-        var placeOfScan = new Dictionary<int, (int Window, int Scan)>();
-        for (int w = 0; w < windowScans.Length; w++)
-            for (int s = 0; s < windowScans[w].Length; s++)
-                placeOfScan[windowScans[w][s].OneBasedScanNumber] = (w, s);
-        List<MobilityPeaks> Around(MsDataScan[] scans, int at) => Enumerable.Range(at - 1, 3).Where(s => s >= 0 && s < scans.Length)
-            .Select(s => _parameters.MobilityPeaks!(scans[s].OneBasedScanNumber)).OfType<MobilityPeaks>().ToList();
+        var place = windowScans.SelectMany(scans => scans.Select((scan, index) => (scan.OneBasedScanNumber, scans, index)))
+            .ToDictionary(p => p.OneBasedScanNumber, p => (p.scans, p.index));
+        var fragmentTolerance = new PpmTolerance(_parameters.FragmentTolerancePpm);
+        List<MobilityPeaks> Around(MsDataScan[] scans, int index) => scans.Skip(index - 1).Take(index > 0 ? 3 : 2)
+            .Select(scan => _parameters.MobilityPeaks!(scan.OneBasedScanNumber)).OfType<MobilityPeaks>().ToList();
         return match =>
         {
-            if (!placeOfScan.TryGetValue(match.ApexScanNumber, out var apex) || _library.GetEntry(match.PrecursorIndex) is not { } entry)
+            var (scans, index) = place[match.ApexScanNumber];
+            var ms2 = Around(scans, index);
+            if (ms2.Count == 0 || _library.GetEntry(match.PrecursorIndex) is not { } entry)
                 return null;
-            var ms2 = Around(windowScans[apex.Window], apex.Scan);
-            if (ms2.Count == 0)
-                return null;
-            var ms1 = _ms1Scans.Length > 0 ? Around(_ms1Scans, NearestMs1(match.ApexRt.Value)) : [];
-            double[] isotopes = Enumerable.Range(0, DiaMobilityAgreement.IsotopeCount)
-                .Select(k => Ms1Target(match.PrecursorMz + k * 1.0033548 / Math.Max(1, match.Charge), match.ApexRt.Value)).ToArray();
-            return DiaMobilityAgreement.Measure(ScoredIons(entry).Take(DiaMobilityAgreement.FragmentCount).Select(f => f.Mz).ToArray(),
-                _parameters.FragmentTolerancePpm, ms2, isotopes, Ms1Tolerance.Value, ms1);
+            double rt = match.ApexRt.Value;
+            return DiaMobilityAgreement.Measure(ScoredIons(entry).Take(CoreFragmentCount).Select(f => f.Mz).ToList(), fragmentTolerance, ms2,
+                Enumerable.Range(0, 3).Select(k => Ms1Target(match.PrecursorMz + k * Chemistry.Constants.C13MinusC12 / match.Charge, rt)).ToList(), Ms1Tolerance,
+                Around(_ms1Scans, NearestMs1(rt)));
         };
     }
 
