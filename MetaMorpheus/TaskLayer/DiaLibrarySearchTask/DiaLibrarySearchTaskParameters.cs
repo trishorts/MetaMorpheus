@@ -22,10 +22,11 @@ public enum DiaLibraryDecoys
 public class DiaLibrarySearchTaskParameters
 {
     /// <summary>
-    /// Fragment m/z tolerance, ppm. 20 by default, for Orbitrap MS2; set 10 for Orbitrap Astral MS2, which gained 2.5-13% on
-    /// PXD071205's 5-min runs (see <see cref="DiaLibrarySearchParameters.FragmentTolerancePpm"/>).
+    /// Fragment m/z tolerance, ppm, for every run. Null, the default, gives each run its own by the analyzer of its MS2 scans:
+    /// 7.5 for the Orbitrap Astral's, 20 for any other (<see cref="DiaLibrarySearchParameters.FragmentTolerancePpmFor"/>).
+    /// DiaCalibrationSummary.tsv says which each run had.
     /// </summary>
-    public double FragmentTolerancePpm { get; set; } = new DiaLibrarySearchParameters().FragmentTolerancePpm;
+    public double? FragmentTolerancePpm { get; set; }
 
     /// <summary>MS1 precursor m/z tolerance, ppm, around the run's calibrated MS1 offset.</summary>
     public double Ms1TolerancePpm { get; set; } = new DiaLibrarySearchParameters().Ms1TolerancePpm;
@@ -79,10 +80,22 @@ public class DiaLibrarySearchTaskParameters
     /// </summary>
     public bool ProteinGroupsFromLibrary { get; set; }
 
-    /// <summary>The engine's parameters for these settings, before a run's calibration is applied.</summary>
+    /// <summary>
+    /// With a library given, whether the protein-database proteins it names no target of (the contaminants, say) are
+    /// predicted too, complete with decoys, as a library is predicted when none is given (Prosit 2025 through Koina, network
+    /// access required), their times put on the library's own iRT scale by a fit to its targets, and searched with it. Off by
+    /// default: a search given a library otherwise runs offline, and should
+    /// not start depending on Koina's uptime.
+    /// </summary>
+    public bool PredictProteinsNotInLibrary { get; set; }
+
+    /// <summary>
+    /// The engine's parameters for these settings, before a run's calibration is applied. With no <see cref="FragmentTolerancePpm"/>
+    /// set, the tolerance is the engine's default until the run's scans are read.
+    /// </summary>
     public DiaLibrarySearchParameters ToEngineParameters() => new()
     {
-        FragmentTolerancePpm = FragmentTolerancePpm,
+        FragmentTolerancePpm = FragmentTolerancePpm ?? new DiaLibrarySearchParameters().FragmentTolerancePpm,
         Ms1TolerancePpm = Ms1TolerancePpm,
         ClassifierSeed = ClassifierSeed,
     };
