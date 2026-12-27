@@ -346,7 +346,7 @@ public static class DiaIrtSelfCalibration
         DiaIrtCompositionModel.Fit(confident.Select(m => (Match: m, Entry: library.GetEntry(m.PrecursorIndex, includeFragments: false))).Where(a => a.Entry is not null)
             .Select(a => new DiaIrtCompositionModel.Anchor(a.Entry!.BaseSequence, model.ToIrt(a.Match.ApexRt).Value - a.Match.LibraryIrt.Value)).ToList());
 
-    private static List<MsDataScan[]> WindowsHolding((double Minimum, double Maximum, MsDataScan[] Scans)[] windows, double precursorMz) =>
+    private static List<MsDataScan[]> WindowsHolding(IReadOnlyList<(double Minimum, double Maximum, MsDataScan[] Scans)> windows, double precursorMz) =>
         windows.Where(w => precursorMz >= w.Minimum && precursorMz < w.Maximum).Select(w => w.Scans).ToList();
 
     /// <summary>The most confident main-search targets a <see cref="Refine"/> fit uses.</summary>
