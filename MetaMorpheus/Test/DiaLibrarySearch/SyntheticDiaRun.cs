@@ -102,7 +102,7 @@ internal sealed class SyntheticDiaRun
         }
 
         var planted = library.Where(plant).ToList();
-        return new SyntheticDiaRun(library, PlantedScans(planted, random, noisePeaksPerScan, abundance, withMs1, ppmOffset, deadMinutes, staggerMs2),
+        return new SyntheticDiaRun(library, PlantedScans(planted, random, noisePeaksPerScan, abundance, withMs1, ppmOffset, deadMinutes, staggerMs2, fragmentPpmSd),
             planted.Select(e => e.FullSequence).ToHashSet());
     }
 
@@ -119,7 +119,7 @@ internal sealed class SyntheticDiaRun
     }
 
     private static MsDataScan[] PlantedScans(List<MslLibraryEntry> planted, Random random, double noisePeaksPerScan,
-        Func<MslLibraryEntry, double>? abundance, bool withMs1, double ppmOffset, double deadMinutes, bool staggerMs2 = false)
+        Func<MslLibraryEntry, double>? abundance, bool withMs1, double ppmOffset, double deadMinutes, bool staggerMs2 = false, double fragmentPpmSd = 0)
     {
         var scans = new List<MsDataScan>();
         int scanNumber = 1;
