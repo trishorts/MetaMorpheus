@@ -7,6 +7,20 @@ namespace EngineLayer
     public class GptmdParameters
     {
         /// <summary>
+        /// Common modifications that no default type holds. Without them their spectra go unexplained or take a wrong
+        /// modification of about the same mass: formyl-S/T is written as formyl-K, and pyro-Glu as an ammonia loss.
+        /// </summary>
+        private static readonly (string, string)[] CommonModsOfOtherTypes =
+        {
+            ("Less Common", "Formylation on S"),
+            ("Less Common", "Formylation on T"),
+            ("Less Common", "Oxidation on W"),
+            ("Less Common", "Dioxidation on W"),
+            ("Less Common", "Oxidation to Kynurenine on W"),
+            ("Unimod", "Gln->pyro-Glu on Q"),
+        };
+
+        /// <summary>
         /// The default modifications for a G-PTM-D search can be altered here by adding to b.Modification.Type.Equals("  NAME OF MODS TO ADD TO DEFAULT ")
         /// </summary>
         public GptmdParameters()
@@ -16,7 +30,7 @@ namespace EngineLayer
                 b.ModificationType.Equals("Common Artifact")
                 || b.ModificationType.Equals("Common Biological")
                 || b.ModificationType.Equals("Metal") 
-                //|| b.ModificationType.Equals("Less Common")
+                || CommonModsOfOtherTypes.Contains((b.ModificationType, b.IdWithMotif))
             ).Select(b => (b.ModificationType, b.IdWithMotif)).ToList();
         }
 
