@@ -177,6 +177,19 @@ namespace TaskLayer
         public bool IterativePepTraining { get; set; }
 
         /// <summary>
+        /// Modifications (type, IdWithMotif, as ListOfModsGptmd names them) whose matches must also have a PEP at or below
+        /// <see cref="ModificationPepLimit"/> to pass the PEP q-value filter. A q-value is an average over the whole list, so
+        /// a match with a PEP of 0.3 can pass at 1%, and a rare modification's matches can be mostly of that kind. Targets
+        /// and decoys are held to it alike. PEP and its training do not change, but a match left out is no longer evidence for
+        /// parsimony, which can assign a few ambiguous matches differently and so move q-values slightly. Empty, the default,
+        /// limits nothing. Set in the task file.
+        /// </summary>
+        public List<(string, string)> PepLimitedModifications { get; set; } = new();
+
+        /// <summary>The highest PEP accepted for a match carrying one of <see cref="PepLimitedModifications"/>.</summary>
+        public double ModificationPepLimit { get; set; } = 0.05;
+
+        /// <summary>
         /// The ProteomeXchange accession (PXD######) of the public dataset this search re-analyses,
         /// written into the SDRF as comment[proteomexchange accession number]. Null for a search of
         /// data that has not been deposited.
