@@ -660,6 +660,22 @@ namespace Test
             Assert.That(res.Mods.ContainsKey("accession") && res.Mods["accession"].Any(m => m.Item1 == 7), Is.EqualTo(expectAdded));
         }
 
+        /// <summary>
+        /// The default list names single modifications as text, so a name that no shipped modification has would be dropped in
+        /// silence. The rest of their types stays out: Less Common and Unimod are hundreds of modifications.
+        /// </summary>
+        [Test]
+        public static void DefaultGptmdList_HoldsTheCommonModificationsOfOtherTypes_AndNoOthersOfThoseTypes()
+        {
+            var ofOtherTypes = DefaultGptmdMods().Where(m => m.ModificationType is not ("Common Artifact" or "Common Biological" or "Metal"));
+
+            Assert.That(ofOtherTypes.Select(m => m.ModificationType + ":" + m.IdWithMotif), Is.EquivalentTo(new[]
+            {
+                "Less Common:Formylation on S", "Less Common:Formylation on T", "Less Common:Oxidation on W", "Less Common:Dioxidation on W",
+                "Less Common:Oxidation to Kynurenine on W", "Unimod:Gln->pyro-Glu on Q"
+            }));
+        }
+
         [Test]
         public static void TestGptmdAlternativeSitesForDatabaseModsAreOffByDefault()
         {
