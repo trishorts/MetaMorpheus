@@ -96,7 +96,8 @@ namespace Test
 
         /// <summary>
         /// A whole search with and without the limit. The limited search must lose exactly the matches the unlimited one
-        /// reports with the modification and a PEP above the limit, and no value it reports may change.
+        /// reports with the modification and a PEP above the limit. No other row changes here, because no protein in this small
+        /// file depends on a match the limit leaves out.
         /// </summary>
         [Test]
         public static void ASearchLosesExactlyTheLimitedMatchesAboveTheLimit()
