@@ -63,6 +63,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
     // The run's MS1 peaks, indexed once with FlashLFQ's indexer; null when the run has no MS1 scans
     private FlashLFQ.PeakIndexingEngine? _ms1Index;
     private double[] _ms1Rts = [];
+    private MsDataScan[] _ms1Scans = [];
 
     /// <summary>Each MS2 scan's noise level, sorted for once rather than for every candidate peak that peaks in it.</summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<MsDataScan, double> _noiseByScan = new(ReferenceEqualityComparer.Instance);
@@ -142,6 +143,7 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         var ms1Scans = _scans.Where(scan => scan.MsnOrder == 1).OrderBy(scan => scan.RetentionTime).ToArray();
         _ms1Index = ms1Scans.Length > 0 ? FlashLFQ.PeakIndexingEngine.InitializeIndexingEngine(ms1Scans) : null;
         _ms1Rts = ms1Scans.Select(scan => scan.RetentionTime).ToArray();
+        _ms1Scans = ms1Scans;
         // One work item per (window, candidate), scored in parallel; results are gathered in work-item order, so the
         // output does not depend on the thread count
         var windows = IsolationWindows(_scans);
@@ -1426,7 +1428,8 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
                 _parameters.FragmentTolerancePpm, _parameters.ApexHalfWidthScans, _parameters.MostIntenseFragmentPeak, _parameters.TopFragmentCount, _parameters.ClassifierSeed, CommonParameters.MaxThreadsToUsePerFile, Status,
                 _parameters.PeptidoformEvidence ? DiaNeighbourEvidence.PeptidoformRtCycles * cycleMinutes : null,
                 _parameters.ProteinSupport ? index => _library.GetEntry(index, includeFragments: false) is { } entry ? (entry.ProteinAccession, entry.BaseSequence) : null : null,
-                _parameters.ProteinKey);
+                _parameters.ProteinKey,
+                _parameters.MobilityPeaks is null ? null : MobilityColumns(windowScans));
             Status($"timing: neighbour evidence over {matches.Count} precursors  [{neighbourClock.Elapsed:mm\\:ss\\.f}]");
         }
 
@@ -1446,6 +1449,29 @@ public class DiaLibrarySearchEngine : MetaMorpheusEngine
         var assigned = targets.Select((m, i) => m with { QValue = qValues[i] }).ToList();
         assigned.AddRange(matches.Where(m => m.IsDecoy));
         return assigned;
+    }
+
+    /// <summary>
+    /// Reads a match's <see cref="DiaMobilityAgreement"/> columns, or null without mobility: from its apex scan, the MS1 scan nearest it, and each one's neighbours.
+    /// </summary>
+    private Func<DiaPrecursorMatch, double[]?> MobilityColumns(MsDataScan[][] windowScans)
+    {
+        var place = windowScans.SelectMany(scans => scans.Select((scan, index) => (scan.OneBasedScanNumber, scans, index)))
+            .ToDictionary(p => p.OneBasedScanNumber, p => (p.scans, p.index));
+        var fragmentTolerance = new PpmTolerance(_parameters.FragmentTolerancePpm);
+        List<MobilityPeaks> Around(MsDataScan[] scans, int index) => scans.Skip(index - 1).Take(index > 0 ? 3 : 2)
+            .Select(scan => _parameters.MobilityPeaks!(scan.OneBasedScanNumber)).OfType<MobilityPeaks>().ToList();
+        return match =>
+        {
+            var (scans, index) = place[match.ApexScanNumber];
+            var ms2 = Around(scans, index);
+            if (ms2.Count == 0 || _library.GetEntry(match.PrecursorIndex) is not { } entry)
+                return null;
+            double rt = match.ApexRt.Value;
+            return DiaMobilityAgreement.Measure(ScoredIons(entry).Take(CoreFragmentCount).Select(f => f.Mz).ToList(), fragmentTolerance, ms2,
+                Enumerable.Range(0, 3).Select(k => Ms1Target(match.PrecursorMz + k * Chemistry.Constants.C13MinusC12 / match.Charge, rt)).ToList(), Ms1Tolerance,
+                Around(_ms1Scans, NearestMs1(rt)));
+        };
     }
 
     /// <summary>
