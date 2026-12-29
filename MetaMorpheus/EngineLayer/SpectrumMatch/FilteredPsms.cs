@@ -28,6 +28,11 @@ namespace EngineLayer.SpectrumMatch
         /// otherwise.
         /// </summary>
         public string PepFilteringNotDone { get; init; }
+        /// <summary>
+        /// How many target matches (peptides, at that level) passed the PEP q-value but were left out because their PEP is
+        /// above the limit the search set for their modification (<see cref="FdrInfo.ExceedsPepLimit"/>).
+        /// </summary>
+        public int LeftOutByPepLimit { get; init; }
         private FilteredPsms(List<SpectralMatch> filteredPsms, FilterType filterType, double filterThreshold, bool peptideLevelFiltering)
         {
             FilteredPsmsList = filteredPsms;
@@ -41,12 +46,14 @@ namespace EngineLayer.SpectrumMatch
         /// <summary>
         /// The one identification decision every step of a search reads: whether <paramref name="psm"/> passes
         /// <paramref name="filterType"/> at <paramref name="threshold"/>, at the PSM or the peptide level. A match
-        /// without FDR values at that level never passes.
+        /// without FDR values at that level never passes, and under the PEP q-value filter neither does one whose PEP is
+        /// above the limit the search set for its modification (<see cref="FdrInfo.ExceedsPepLimit"/>).
         /// </summary>
         public static bool Passes(SpectralMatch psm, bool peptideLevel, FilterType filterType, double threshold)
         {
             var fdrInfo = psm.GetFdrInfo(peptideLevel);
-            return fdrInfo != null && Value(fdrInfo, filterType) <= threshold;
+            return fdrInfo != null && Value(fdrInfo, filterType) <= threshold
+                && !(filterType == FilterType.PepQValue && fdrInfo.ExceedsPepLimit);
         }
 
         /// <summary>
@@ -196,7 +203,12 @@ namespace EngineLayer.SpectrumMatch
                 // At the peptide level, the peptides judged: one match per full sequence
                 PepFilteringNotDone = type == FilterType.PepQValue
                     ? PepNotTrainedSentence(candidates.CollapseToPeptides(filterAtPeptideLevel), filterAtPeptideLevel, threshold)
-                    : null
+                    : null,
+                LeftOutByPepLimit = type == FilterType.PepQValue
+                    ? candidates.Where(psm => !psm.IsDecoy && !psm.IsContaminant
+                        && psm.GetFdrInfo(filterAtPeptideLevel) is { ExceedsPepLimit: true } fdrInfo && Value(fdrInfo, type) <= threshold)
+                        .CollapseToPeptides(filterAtPeptideLevel).Count()
+                    : 0
             };
         }
 

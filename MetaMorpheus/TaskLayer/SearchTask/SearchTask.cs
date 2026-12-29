@@ -182,6 +182,26 @@ namespace TaskLayer
                 ? $"This search filters by {EngineLayer.SpectrumMatch.FilteredPsms.Describe(commonParameters)}, which keeps every match."
                 : null;
 
+        /// <summary>
+        /// What in <see cref="SearchParameters.PepLimitedModifications"/> changes nothing, one sentence each: a name no known
+        /// modification has, and the whole limit in a search that cannot apply it.
+        /// </summary>
+        internal static List<string> PepLimitWarnings(SearchParameters searchParameters, CommonParameters commonParameters)
+        {
+            var warnings = new List<string>();
+            if (searchParameters.PepLimitedModifications.Count == 0) return warnings;
+
+            if (commonParameters.IdentificationFilter != EngineLayer.SpectrumMatch.FilterType.PepQValue)
+                warnings.Add("The PEP limit on named modifications changes nothing: this search does not filter by the PEP q-value.");
+            if (searchParameters.SearchType == SearchType.NonSpecific)
+                warnings.Add("The PEP limit on named modifications changes nothing in a semi- or non-specific search.");
+
+            var known = GlobalVariables.AllModsKnown.Concat(GlobalVariables.AllRnaModsKnown).Select(m => (m.ModificationType, m.IdWithMotif)).ToHashSet();
+            warnings.AddRange(searchParameters.PepLimitedModifications.Where(m => !known.Contains(m))
+                .Select(m => $"The PEP limit names {m.Item2} ({m.Item1}), which is not a known modification, so it limits nothing by that name."));
+            return warnings;
+        }
+
         // Compiled optimized from the start. This method runs once per search, so the runtime would otherwise run it as
         // unoptimized code, which keeps every local alive until it is overwritten: each searched file's scans, matches and
         // search engine then stayed reachable through the rest of the run, about 0.6 GB per file on a TMT11 .raw file. It
@@ -204,6 +224,7 @@ namespace TaskLayer
             {
                 Warn(keepsEveryMatch);
             }
+            PepLimitWarnings(SearchParameters, CommonParameters).ForEach(Warn);
 
             MyFileManager myFileManager = new MyFileManager(SearchParameters.DisposeOfFileWhenDone);
             var fileSpecificCommonParams = fileSettingsList.Select((b, i) => SetAllFileSpecificCommonParams(CommonParameters, b, currentRawFileList[i]));

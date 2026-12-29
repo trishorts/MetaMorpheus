@@ -34,6 +34,15 @@
         public double? EstimatedPep { get; set; }
 
         /// <summary>
+        /// The highest reported PEP at which the PEP q-value filter accepts this match, for a match carrying a modification
+        /// the search limits (SearchParameters.PepLimitedModifications). Null when the search does not limit it.
+        /// </summary>
+        public double? PepLimit { get; set; }
+
+        /// <summary>True when PEP was trained for this match and its reported PEP is above its <see cref="PepLimit"/>.</summary>
+        public bool ExceedsPepLimit => PepTrained && (EstimatedPep ?? PEP) > PepLimit;
+
+        /// <summary>
         /// Creates a new FdrInfo object where Q-Values and PEP_Qvalues are set to 2 by default
         /// This is done to avoid situations where q-values aren't calcualted for a given peptides, but it is still
         /// reported in the final results. 

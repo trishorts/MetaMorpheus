@@ -606,6 +606,8 @@ namespace TaskLayer
             // for example, here it may be treated as a decoy PSM, where as in parsimony it will be determined by the parsimony algorithm which is agnostic of target/decoy assignments
             // this could cause weird PSM FDR issues
 
+            SetPepLimits(psms);
+
             Status($"Estimating {GlobalVariables.AnalyteType.GetSpectralMatchLabel()} FDR...", Parameters.SearchTaskId);
             new FdrAnalysisEngine(psms, Parameters.NumNotches, CommonParameters, this.FileSpecificParameters,
                     new List<string> { Parameters.SearchTaskId }, analysisType: analysisType, doPEP: doPep, outputFolder: Parameters.OutputFolder,
@@ -613,6 +615,24 @@ namespace TaskLayer
 
             Status($"Done estimating {GlobalVariables.AnalyteType.GetSpectralMatchLabel()} FDR!", Parameters.SearchTaskId);
         }
+
+        /// <summary>
+        /// Gives each match carrying a modification of <see cref="SearchParameters.PepLimitedModifications"/> its PEP limit.
+        /// Set before the FDR engine runs, because the engine's own counts read the identification filter.
+        /// </summary>
+        private void SetPepLimits(IEnumerable<SpectralMatch> matches)
+        {
+            var limited = Parameters.SearchParameters.PepLimitedModifications.ToHashSet();
+            if (limited.Count == 0) return;
+
+            foreach (var match in matches.Where(m => m.BestMatchingBioPolymersWithSetMods.Any(h => h.SpecificBioPolymer.AllModsOneIsNterminus.Values
+                         .Any(mod => limited.Contains((mod.ModificationType, mod.IdWithMotif))))))
+            {
+                (match.PsmFdrInfo ??= new FdrInfo()).PepLimit = Parameters.SearchParameters.ModificationPepLimit;
+                (match.PeptideFdrInfo ??= new FdrInfo()).PepLimit = Parameters.SearchParameters.ModificationPepLimit;
+            }
+        }
+
         private void DisambiguateSpectralMatches()
         {
             try
@@ -1972,6 +1992,11 @@ namespace TaskLayer
         /// </summary>
         private string WithPepFilteringNotDone(FilteredPsms filtered, string countLine)
         {
+            if (filtered.LeftOutByPepLimit > 0)
+            {
+                countLine = $"The PEP limit of {Parameters.SearchParameters.ModificationPepLimit.ToString(CultureInfo.InvariantCulture)} on named modifications " +
+                    $"left out {filtered.LeftOutByPepLimit} more." + Environment.NewLine + countLine;
+            }
             if (filtered.PepFilteringNotDone == null) return countLine;
             if (!_pepFilteringNotDoneWarned)
             {
