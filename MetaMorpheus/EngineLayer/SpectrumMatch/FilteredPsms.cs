@@ -53,7 +53,7 @@ namespace EngineLayer.SpectrumMatch
         {
             var fdrInfo = psm.GetFdrInfo(peptideLevel);
             return fdrInfo != null && Value(fdrInfo, filterType) <= threshold
-                && !(filterType == FilterType.PepQValue && fdrInfo.ExceedsPepLimit);
+                && !(filterType == FilterType.PepQValue && fdrInfo.ExceedsPepLimit());
         }
 
         /// <summary>
@@ -206,7 +206,7 @@ namespace EngineLayer.SpectrumMatch
                     : null,
                 LeftOutByPepLimit = type == FilterType.PepQValue
                     ? candidates.Where(psm => !psm.IsDecoy && !psm.IsContaminant
-                        && psm.GetFdrInfo(filterAtPeptideLevel) is { ExceedsPepLimit: true } fdrInfo && Value(fdrInfo, type) <= threshold)
+                        && psm.GetFdrInfo(filterAtPeptideLevel) is { } fdrInfo && fdrInfo.ExceedsPepLimit() && Value(fdrInfo, type) <= threshold)
                         .CollapseToPeptides(filterAtPeptideLevel).Count()
                     : 0
             };
