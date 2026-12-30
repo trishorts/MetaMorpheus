@@ -55,6 +55,10 @@ namespace MetaMorpheusGUI
             {
                 LibraryDecoysComboBox.Items.Add(decoys);
             }
+            foreach (DiaLibraryModels models in Enum.GetValues<DiaLibraryModels>())
+            {
+                LibraryModelsComboBox.Items.Add(models);
+            }
             foreach (Protease protease in ProteaseDictionary.Dictionary.Values)
             {
                 ProteaseComboBox.Items.Add(protease);
@@ -89,6 +93,7 @@ namespace MetaMorpheusGUI
             LibraryChargesTextBox.Text = shown.LibraryPrecursorCharges;
             LibraryNceTextBox.Text = shown.LibraryNce;
             LibraryDecoysComboBox.SelectedItem = shown.LibraryDecoys;
+            LibraryModelsComboBox.SelectedItem = shown.LibraryModels;
             PredictProteinsNotInLibraryCheckBox.IsChecked = shown.PredictProteinsNotInLibrary;
             WriteDecoyCheckBox.IsChecked = shown.WriteDecoys;
             WriteContaminantCheckBox.IsChecked = shown.WriteContaminants;
@@ -157,7 +162,8 @@ namespace MetaMorpheusGUI
             var shown = new TaskWindowDiaLibrarySearch.Fields(FragmentToleranceTextBox.Text, Ms1ToleranceTextBox.Text,
                 ClassifierSeedTextBox.Text, LibraryChargesTextBox.Text, LibraryNceTextBox.Text, (DiaLibraryDecoys)LibraryDecoysComboBox.SelectedItem,
                 PredictProteinsNotInLibraryCheckBox.IsChecked == true, WriteDecoyCheckBox.IsChecked == true, WriteContaminantCheckBox.IsChecked == true,
-                DoParsimonyCheckBox.IsChecked == true, ProteinGroupsFromLibraryCheckBox.IsChecked == true);
+                DoParsimonyCheckBox.IsChecked == true, ProteinGroupsFromLibraryCheckBox.IsChecked == true,
+                (DiaLibraryModels)LibraryModelsComboBox.SelectedItem);
             if (TaskWindowDiaLibrarySearch.Error(shown) is string error)
             {
                 MessageBox.Show(error, "DIA Library Search Task", MessageBoxButton.OK, MessageBoxImage.Warning);

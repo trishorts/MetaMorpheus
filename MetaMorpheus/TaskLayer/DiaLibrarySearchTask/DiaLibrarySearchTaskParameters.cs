@@ -14,6 +14,16 @@ public enum DiaLibraryDecoys
     Reversed,
 }
 
+/// <summary>Which models predict a library (<see cref="DiaLibrarySearchTaskParameters.LibraryModels"/>).</summary>
+public enum DiaLibraryModels
+{
+    /// <summary>Prosit2026MetaMorpheusPTM spectra and ChronologerPtm retention times, on this computer.</summary>
+    Local,
+
+    /// <summary>Prosit 2025 spectra and retention times, through Koina (network access required).</summary>
+    Koina,
+}
+
 /// <summary>
 /// The settings a user sets for a DIA library search, as TOML. Only what a user should touch is here; the engine's
 /// <see cref="DiaLibrarySearchParameters"/> (a positional record holding a run's calibration, which TOML cannot carry) is
@@ -48,6 +58,14 @@ public class DiaLibrarySearchTaskParameters
     /// search task's SearchParameters.WriteContaminants does. True by default. results.txt counts them either way.
     /// </summary>
     public bool WriteContaminants { get; set; } = true;
+
+    /// <summary>
+    /// The models that predict a library's spectra and retention times. Local by default: the Smith lab's fine-tuned Prosit
+    /// and ChronologerPtm, both trained for modified peptides, taking peptides of up to 50 residues where Koina's take 30. The
+    /// Prosit weights are downloaded once (<see cref="EngineLayer.LocalModelWeights"/>). The two choices' times are on
+    /// different iRT scales, which matters only when libraries are merged by hand.
+    /// </summary>
+    public DiaLibraryModels LibraryModels { get; set; } = DiaLibraryModels.Local;
 
     /// <summary>
     /// The precursor charges a predicted library holds, when the search is given proteins and no library
@@ -85,8 +103,8 @@ public class DiaLibrarySearchTaskParameters
 
     /// <summary>
     /// With a library given, whether the protein-database proteins it names no target of (the contaminants, say) are
-    /// predicted too, complete with decoys, as a library is predicted when none is given (Prosit 2025 through Koina, network
-    /// access required), their times put on the library's own iRT scale by a fit to its targets, and searched with it. Off by
+    /// predicted too, complete with decoys, as a library is predicted when none is given
+    /// (<see cref="LibraryModels"/>), their times put on the library's own iRT scale by a fit to its targets, and searched with it. Off by
     /// default: a search given a library otherwise runs offline, and should
     /// not start depending on Koina's uptime.
     /// </summary>

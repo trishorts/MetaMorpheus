@@ -66,7 +66,7 @@
                     <TextBlock TextWrapping="Wrap" Margin="5">
                         Give one .msl spectral library, with its decoys, in the database list: only its spectra are searched. A protein database beside it is used to infer protein groups, and adds spectra only if you choose to predict the proteins the library lacks (below).
                         <LineBreak />
-                        Give no .msl and a protein database (FASTA or XML) instead: a library is predicted from it, complete with targets and decoys, through Koina (network access required; a proteome takes tens of minutes). It is written to the output folder as DiaPredictedLibrary.msl, which later searches can be given as their library.
+                        Give no .msl and a protein database (FASTA or XML) instead: a library is predicted from it, complete with targets and decoys, by the models chosen below (a proteome takes tens of minutes). It is written to the output folder as DiaPredictedLibrary.msl, which later searches can be given as their library.
                     </TextBlock>
                 </GroupBox>
 
@@ -156,18 +156,32 @@
                             <RowDefinition Height="1*"/>
                             <RowDefinition Height="1*"/>
                             <RowDefinition Height="1*"/>
+                            <RowDefinition Height="1*"/>
                         </Grid.RowDefinitions>
 
+                        <StackPanel Orientation="Horizontal" Margin="5 5 5 0" Grid.Column="0" Grid.ColumnSpan="2" Grid.Row="3">
+                            <Label Content="Prediction Models:" Width="170" />
+                            <ComboBox x:Name="LibraryModelsComboBox" ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
+                                <ComboBox.ToolTip>
+                                    <TextBlock>
+                                        Local: Prosit2026MetaMorpheusPTM spectra and ChronologerPtm retention times, on this computer (the default).
+                                        <LineBreak />
+                                        Koina: Prosit 2025 spectra and retention times; needs internet.
+                                    </TextBlock>
+                                </ComboBox.ToolTip>
+                            </ComboBox>
+                        </StackPanel>
+
                         <CheckBox x:Name="PredictProteinsNotInLibraryCheckBox" Grid.Column="0" Grid.ColumnSpan="2" Grid.Row="2" Margin="10 8 5 0"
-                                  Content="With an .msl given, also predict the database proteins it lacks (Koina; needs internet)"
+                                  Content="With an .msl given, also predict the database proteins it lacks"
                                   ToolTipService.ShowDuration="999999" ToolTipService.InitialShowDelay="500">
                             <CheckBox.ToolTip>
                                 <TextBlock>
                                     Off: a given .msl is searched as it is, and the protein databases only name proteins (no spectra).
                                     <LineBreak />
-                                    On: the database proteins the .msl names no target of (contaminants, say) are predicted with Prosit 2025
+                                    On: the database proteins the .msl names no target of (contaminants, say) are predicted with the models
                                     <LineBreak />
-                                    through Koina, with decoys, and searched together with the .msl.
+                                    chosen below, with decoys, and searched together with the .msl.
                                 </TextBlock>
                             </CheckBox.ToolTip>
                         </CheckBox>

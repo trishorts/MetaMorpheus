@@ -31,6 +31,7 @@ namespace Test.GuiTests
             WriteContaminants = false,
             DoParsimony = false,
             ProteinGroupsFromLibrary = true,
+            LibraryModels = DiaLibraryModels.Koina,
         };
 
         private static TaskWindowDiaLibrarySearch.Fields Good() => TaskWindowDiaLibrarySearch.Load(new DiaLibrarySearchTaskParameters());
@@ -40,7 +41,7 @@ namespace Test.GuiTests
         {
             var shown = TaskWindowDiaLibrarySearch.Load(Custom());
 
-            Assert.That(shown, Is.EqualTo(new TaskWindowDiaLibrarySearch.Fields("10.5", "7.25", "42", "2, 3, 4", "30", DiaLibraryDecoys.Reversed, true, false, false, false, true)));
+            Assert.That(shown, Is.EqualTo(new TaskWindowDiaLibrarySearch.Fields("10.5", "7.25", "42", "2, 3, 4", "30", DiaLibraryDecoys.Reversed, true, false, false, false, true, DiaLibraryModels.Koina)));
         }
 
         [Test]

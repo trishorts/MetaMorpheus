@@ -21,7 +21,8 @@ public static class TaskWindowDiaLibrarySearch
     /// <summary>The text the window shows for each parameter, the decoy kind it has chosen, and whether the proteins a given library lacks are predicted.</summary>
     public sealed record Fields(string FragmentTolerancePpm, string Ms1TolerancePpm, string ClassifierSeed,
         string LibraryPrecursorCharges, string LibraryNce, DiaLibraryDecoys LibraryDecoys, bool PredictProteinsNotInLibrary = false,
-        bool WriteDecoys = true, bool WriteContaminants = true, bool DoParsimony = true, bool ProteinGroupsFromLibrary = false);
+        bool WriteDecoys = true, bool WriteContaminants = true, bool DoParsimony = true, bool ProteinGroupsFromLibrary = false,
+        DiaLibraryModels LibraryModels = DiaLibraryModels.Local);
 
     /// <summary>What the window shows for the loaded task's parameters.</summary>
     public static Fields Load(DiaLibrarySearchTaskParameters loaded) =>
@@ -35,7 +36,8 @@ public static class TaskWindowDiaLibrarySearch
             loaded.WriteDecoys,
             loaded.WriteContaminants,
             loaded.DoParsimony,
-            loaded.ProteinGroupsFromLibrary);
+            loaded.ProteinGroupsFromLibrary,
+            loaded.LibraryModels);
 
     /// <summary>
     /// The dissociation types the window offers: those MetaMorpheus supports but Custom, which no prediction model takes, and
@@ -77,6 +79,7 @@ public static class TaskWindowDiaLibrarySearch
         WriteContaminants = shown.WriteContaminants,
         DoParsimony = shown.DoParsimony,
         ProteinGroupsFromLibrary = shown.ProteinGroupsFromLibrary,
+        LibraryModels = shown.LibraryModels,
     };
 
     private static double? Number(string text) =>

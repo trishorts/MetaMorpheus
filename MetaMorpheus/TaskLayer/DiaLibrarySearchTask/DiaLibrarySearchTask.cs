@@ -16,11 +16,14 @@ using MzLibUtil;
 using Omics.BioPolymer;
 using Omics.Digestion;
 using Omics.Modifications;
+using Omics.SequenceConversion;
 using Omics.SpectralMatch.MslSpectralLibrary;
 using PredictionClients.Koina.AbstractClasses;
 using PredictionClients.Koina.Client;
 using PredictionClients.Koina.SupportedModels.FragmentIntensityModels;
 using PredictionClients.Koina.SupportedModels.RetentionTimeModels;
+using PredictionClients.Koina.Util;
+using PredictionClients.LocalModels;
 using PredictionClients.SpectralLibraryGeneration;
 using Proteomics;
 using Proteomics.ProteolyticDigestion;
@@ -53,7 +56,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     public DiaLibrarySearchTaskParameters Parameters { get; set; }
 
     /// <summary>
-    /// The models a predicted library is built with: null in production, which asks Koina (<see cref="KoinaModels"/>); a test
+    /// The models a predicted library is built with: null in production, which goes by <see cref="DiaLibrarySearchTaskParameters.LibraryModels"/>; a test
     /// answers from memory.
     /// </summary>
     internal Func<(FragmentIntensityModel Intensity, RetentionTimeModel Irt)>? PredictionModels { get; set; }
@@ -604,6 +607,10 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         "are predicted, complete with decoys: Prosit 2025 spectra and retention times through Koina (network access required), the times put on the " +
         "library's iRT scale. They are searched with the library.";
 
+    /// <summary>What <see cref="PredictedProteinsNotice"/> and <see cref="PredictedLibraryNotice"/> say of the models, and what they say when the models are local.</summary>
+    private const string KoinaPhrase = "Prosit 2025 spectra and retention times through Koina (network access required";
+    private const string LocalPhrase = "Prosit2026MetaMorpheusPTM spectra and ChronologerPtm retention times, on this computer (no network needed";
+
     /// <summary>Refuses a library with no decoys: they are what the search estimates its FDR from.</summary>
     private static void RefuseWithoutDecoys(MslLibrary library, string path)
     {
@@ -665,7 +672,9 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         string refusal = "No .msl library was given, and one cannot be predicted from the proteins: {0}. Give the search an .msl library.",
         IReadOnlyDictionary<string, double>? libraryIrt = null)
     {
-        var (intensity, irt) = PredictionModels?.Invoke() ?? KoinaModels();
+        var (intensity, irt) = PredictionModels?.Invoke() ?? (Parameters.LibraryModels == DiaLibraryModels.Koina ? KoinaModels() : LocalModels());
+        if (IsLocal(intensity))
+            notice = notice.Replace(KoinaPhrase, LocalPhrase);
         var paths = PathsFor(outputFolder, baseName, groups);
         var decoys = new List<DiaLibraryDecoys>();
         foreach (var group in groups)
@@ -679,7 +688,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
                 throw new MetaMorpheusException(group.Label + string.Format(CultureInfo.InvariantCulture, refusal, unpredictable));
             if (LibrarySizeWarning(IndexPartitioning.EstimatePeptides(proteins, group.Settings, digestion!, fixedModifications, variableModifications),
                     Parameters.LibraryPrecursorCharges.Count, FreeMemory()) is string tooLarge)
-                Warn(group.Label + tooLarge);
+                Warn(group.Label + (IsLocal(intensity) ? tooLarge.Replace("hours of Koina", "hours of prediction") : tooLarge));
 
             string? why = Parameters.LibraryDecoys == DiaLibraryDecoys.Permuted ? CannotPermute(proteins, digestion!) : null;
             decoys.Add(why is null ? Parameters.LibraryDecoys : DiaLibraryDecoys.Reversed);
@@ -779,14 +788,15 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     {
         string fileName = Path.GetFileName(path);
         Warn(group.Label + notice);
-        Status($"Predicting a library from {proteins.Count} proteins through Koina (network access required)...", taskId);
+        bool local = IsLocal(intensity);
+        Status($"Predicting a library from {proteins.Count} proteins {(local ? "on this computer" : "through Koina (network access required)")}...", taskId);
         var entries = PredictLibraryEntries(proteins, group.Settings, Parameters, decoys, fixedModifications, variableModifications, intensity, irt, out var result);
-        var onto = libraryIrt is null ? null : PutOntoLibraryIrt(entries, libraryIrt, MslPredictedRetentionTimes.FromKoina(irt));
+        var onto = libraryIrt is null ? null : PutOntoLibraryIrt(entries, libraryIrt, irt is ChronologerPtmIrtModel chronologer ? chronologer.PredictIrt : MslPredictedRetentionTimes.FromKoina(irt));
         MslLibrary.Save(path, entries);
         FinishedWritingFile(path, new List<string> { taskId });
         return $"Library: {fileName}, predicted from the protein databases ({proteins.Count} proteins), complete with targets and decoys: " +
             $"{result.TargetPrecursors} target and {result.DecoyPrecursors} {decoys.ToString().ToLowerInvariant()} decoy precursors; " +
-            $"{intensity.ModelName} and {irt.ModelName} at {HTTP.ModelsURL}, NCE {Parameters.LibraryNce}, charges {string.Join(", ", Parameters.LibraryPrecursorCharges)}; " +
+            $"{intensity.ModelName} and {irt.ModelName} {(local ? $"on this computer (spectrum weights https://doi.org/{LocalModelWeights.VersionDoi})" : $"at {HTTP.ModelsURL}")}, NCE {Parameters.LibraryNce}, charges {string.Join(", ", Parameters.LibraryPrecursorCharges)}; " +
             $"{result.NotPredicted} precursors not predicted, {result.NoFragments} with no fragments, {result.DecoysDroppedAsTargetSequences} decoys dropped as target sequences" +
             (onto is null ? "" : $"; their iRT put on the library's scale by a fit to {onto.AnchorCount} of its targets " +
                 $"(residual SD {onto.ResidualSd.ToString("F2", CultureInfo.InvariantCulture)} iRT)");
@@ -834,6 +844,30 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     internal static (FragmentIntensityModel Intensity, RetentionTimeModel Irt) KoinaModels() =>
         (new Prosit2025Intensity40PTM(maxNumberOfBatchesPerRequest: PostSearchAnalysisTask.MaxConcurrentPredictionRequests),
          new Prosit2025iRT40PTM(maxNumberOfBatchesPerRequest: PostSearchAnalysisTask.MaxConcurrentPredictionRequests));
+
+    /// <summary>
+    /// The models that run on this computer: the Smith lab's fine-tuned Prosit and ChronologerPtm. mzLib carries the second's
+    /// weights and not the first's, so those are downloaded if they are not here yet.
+    /// </summary>
+    /// <exception cref="MetaMorpheusException">The weights here are not the published ones, or could not be downloaded.</exception>
+    private (FragmentIntensityModel Intensity, RetentionTimeModel Irt) LocalModels()
+    {
+        var state = LocalModelWeights.Check(out string problem);
+        if (state == LocalModelWeights.State.WrongContent)
+            throw new MetaMorpheusException(problem);
+        if (state == LocalModelWeights.State.Missing)
+        {
+            Warn($"The spectrum model's weights are not on this computer, so they are downloaded once from https://doi.org/{LocalModelWeights.VersionDoi} to {LocalModelWeights.Folder}.");
+            LocalModelWeights.Download();
+        }
+        return (new Prosit2026MetaMorpheusPTM(LocalModelWeights.FilePath)
+        {
+            ModHandlingMode = SequenceConversionHandlingMode.ReturnNull,
+            FragmentIonMappingMode = FragmentIonMappingMode.MapToInputFullSequence,
+        }, new ChronologerPtmIrtModel(CommonParameters.MaxThreadsToUsePerFile));
+    }
+
+    private static bool IsLocal(FragmentIntensityModel model) => model is Prosit2026MetaMorpheusPTM;
 
     /// <summary>
     /// Why a library cannot be predicted for this search with this model, or null when it can: the model's own fragmentation

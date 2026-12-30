@@ -20,6 +20,7 @@ using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using Omics.Digestion;
 using Omics.SpectralMatch.MslSpectralLibrary;
+using PredictionClients.Koina.AbstractClasses;
 using PredictionClients.Koina.Client;
 using PredictionClients.Koina.SupportedModels.FragmentIntensityModels;
 using PredictionClients.Koina.SupportedModels.RetentionTimeModels;
@@ -2227,5 +2228,27 @@ public class DiaPredictedLibraryLiveTests
         Assert.That(entries.Where(e => !e.IsDecoy && e.BaseSequence.StartsWith("MSLPDK")).Select(e => e.FullSequence), Has.Some.Contain("Oxidation"),
             "and its variable oxidation");
         Assert.That(entries.Where(e => e.IsDecoy).Select(e => e.ProteinAccession), Has.All.StartWith("DECOY_P1_f1"));
+    }
+}
+
+/// <summary>ChronologerPtm as the library builder's retention-time model. Its weights are in mzLib, so nothing is downloaded.</summary>
+[TestFixture]
+public class ChronologerPtmIrtModelTests
+{
+    private const string Plain = "AGTCVLVEGDR", Oxidized = "AGTM[Common Variable:Oxidation on M]VLVEGDR";
+
+    [Test]
+    public void ItGivesMzLibsOwnTimesInOrderAndNoneWhereItHasNone()
+    {
+        string[] sequences = [Plain, "SHORT", Oxidized, new string('A', 50) + "K", "AGTW[Common Biological:NotAModification on W]VLVEGDR"];
+        var predictions = new ChronologerPtmIrtModel(2).Predict(sequences.Select(s => new RetentionTimePredictionInput(s)).ToList());
+
+        Assert.That(predictions.Select(p => p.FullSequence), Is.EqualTo(sequences));
+        Assert.That(predictions.Select(p => p.PredictedRetentionTime.HasValue), Is.EqualTo(new[] { true, false, true, false, false }),
+            "too short, too long, and a modification it does not know get no time, not the unmodified peptide's");
+        using var direct = Chromatography.RetentionTimePrediction.Chronologer.ChronologerRetentionTimePredictor.CreatePtmOnIrtScale();
+        foreach (int i in new[] { 0, 2 })
+            Assert.That(predictions[i].PredictedRetentionTime!.Value,
+                Is.EqualTo(direct.PredictRetentionTimeEquivalent(new Proteomics.ProteolyticDigestion.PeptideWithSetModifications(sequences[i], GlobalVariables.AllModsKnownDictionary), out _)!.Value).Within(0.01));
     }
 }
