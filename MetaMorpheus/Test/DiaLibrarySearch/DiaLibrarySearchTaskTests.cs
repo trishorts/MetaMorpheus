@@ -57,6 +57,14 @@ public class DiaLibrarySearchTaskTests
         Directory.Delete(_directory, true);
     }
 
+    [TearDown]
+    public void ForgetTheMadeUpWeights()
+    {
+        LocalModelWeights.FolderForTests = null;
+        LocalModelWeights.PublishedForTests = null;
+        LocalModelWeights.HandlerForTests = null;
+    }
+
     /// <summary>Writes a synthetic run as mzML and its library as .msl, as a user would hand them to the task.</summary>
     /// <param name="accessions">
     /// Gives each target the protein accession P00000, P00001, ... and its decoy DECOY_ and the same, as mzLib's library
@@ -114,7 +122,7 @@ public class DiaLibrarySearchTaskTests
         var task = new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters
         {
             FragmentTolerancePpm = 15, Ms1TolerancePpm = 4, ClassifierSeed = 3,
-            LibraryPrecursorCharges = [2, 3, 4], LibraryNce = 30, LibraryDecoys = DiaLibraryDecoys.Reversed,
+            LibraryPrecursorCharges = [2, 3, 4], LibraryNce = 30, LibraryDecoys = DiaLibraryDecoys.Reversed, LibraryModels = DiaLibraryModels.Koina,
             DoParsimony = false, ProteinGroupsFromLibrary = true,
         })
         {
@@ -133,10 +141,12 @@ public class DiaLibrarySearchTaskTests
         Assert.That(read.Parameters.LibraryPrecursorCharges, Is.EqualTo(new[] { 2, 3, 4 }));
         Assert.That(read.Parameters.LibraryNce, Is.EqualTo(30));
         Assert.That(read.Parameters.LibraryDecoys, Is.EqualTo(DiaLibraryDecoys.Reversed));
+        Assert.That(read.Parameters.LibraryModels, Is.EqualTo(DiaLibraryModels.Koina));
         var defaults = new DiaLibrarySearchTaskParameters();
         Assert.That(defaults.LibraryPrecursorCharges, Is.EqualTo(new[] { 2, 3 }), "the benchmark libraries' charges");
         Assert.That(defaults.LibraryNce, Is.EqualTo(27));
         Assert.That(defaults.LibraryDecoys, Is.EqualTo(DiaLibraryDecoys.Permuted));
+        Assert.That(defaults.LibraryModels, Is.EqualTo(DiaLibraryModels.Local));
         Assert.That(File.ReadAllText(path), Does.Contain("LibraryPrecursorCharges = [2, 3, 4]"), "an int list in TOML, as LocalFdrCategories is a list");
         Assert.That(read.Parameters.DoParsimony, Is.False);
         Assert.That(new DiaLibrarySearchTaskParameters().DoParsimony, Is.True, "protein inference is on by default, as in the other searches");
@@ -1355,7 +1365,7 @@ public class DiaLibrarySearchTaskTests
 
         var warnings = WarningsOf(() => new DiaLibrarySearchTask { PredictionModels = () => (models.Intensity, models.Irt) }
             .RunTask(output, [new DbForTask(fasta, false)], [mzml], "Task1"),
-            onWarning: w => { if (w == DiaLibrarySearchTask.PredictedLibraryNotice) callsAtNotice = models.Calls; });
+            onWarning: w => { if (w.StartsWith("No .msl library was given") && w.Contains("through Koina (network access required). ")) callsAtNotice = models.Calls; });
 
         Assert.That(warnings, Has.Some.Contains("No .msl library was given, so one is predicted from the protein databases, complete with targets and decoys"),
             "the user is told that a library is being made and what it holds");
@@ -1383,6 +1393,110 @@ public class DiaLibrarySearchTaskTests
             && e.PrecursorMz >= SyntheticDiaRun.FirstWindowLowMz && e.PrecursorMz < SyntheticDiaRun.FirstWindowLowMz + SyntheticDiaRun.WindowCount * SyntheticDiaRun.WindowWidth);
         Assert.That(found, Is.InRange(planted * 7 / 10, planted * 11 / 10), "most planted targets are found, few others");
         Assert.That(File.Exists(Path.Combine(output, "AllDiaProteinGroups.tsv")), "the decoys name decoy proteins, so protein groups are inferred");
+    }
+
+    /// <summary>
+    /// By default the library is predicted on this computer: the spectrum model's weights (made up here) are downloaded once,
+    /// the times are ChronologerPtm's, peptides of 31 to 50 residues are in it, and what is said names those models and not
+    /// Koina. The proteins a given library lacks are predicted the same way, and put on that library's scale.
+    /// </summary>
+    [Test]
+    public void ByDefaultTheLibraryIsPredictedOnThisComputer()
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(_directory, "local")).FullName;
+        LocalModelWeights.FolderForTests = Path.Combine(folder, "models");
+        Directory.CreateDirectory(LocalModelWeights.Folder);
+        SupplementalSpectralSimilarityTests.PutWeightsInPlace(LocalModelWeights.VersionDoi);
+        var proteins = Proteins(150, pieceLength: 18);
+        var (intensity, irt) = DiaLibrarySearchTask.LocalModels(maxThreads: 2);
+        var expected = DiaLibrarySearchTask.PredictLibraryEntries(proteins, new CommonParameters(), new DiaLibrarySearchTaskParameters(), DiaLibraryDecoys.Permuted, [], [], intensity, irt, out _);
+        string mzml = WriteRunMzml(folder, SyntheticDiaRun.Plant(expected, e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0, withMs1: true));
+        string fasta = WriteProteins(folder, proteins);
+        var zenodo = new LocalModelWeightsTests.StubHandler(System.Net.HttpStatusCode.OK, File.ReadAllBytes(LocalModelWeights.FilePath));
+        LocalModelWeights.HandlerForTests = zenodo;
+        File.Delete(LocalModelWeights.FilePath);
+        (List<string> Warnings, string Output) Search(string name, DiaLibrarySearchTaskParameters parameters, params string[] databases)
+        {
+            string output = Directory.CreateDirectory(Path.Combine(folder, name, "Task1")).FullName;
+            return (WarningsOf(() => new DiaLibrarySearchTask(parameters).RunTask(output, databases.Select(d => new DbForTask(d, false)).ToList(), [mzml], "Task1")), output);
+        }
+
+        var (warnings, output) = Search("predicted", new DiaLibrarySearchTaskParameters(), fasta);
+
+        Assert.That(warnings, Has.One.Contains("weights are not on this computer, so they are downloaded once"));
+        Assert.That(warnings, Has.One.StartsWith("No .msl library was given").And.Contains("Prosit2026MetaMorpheusPTM spectra and ChronologerPtm retention times, on this computer. "));
+        string results = File.ReadAllText(Path.Combine(output, "results.txt"));
+        Assert.That(results, Does.Contain($"Prosit2026MetaMorpheusPTM and ChronologerPtm on this computer (spectrum weights https://doi.org/{LocalModelWeights.VersionDoi}), NCE 27")
+            .And.Not.Contain(HTTP.ModelsURL));
+        var entries = EntriesOf(output, DiaLibrarySearchTask.PredictedLibraryFileName);
+        Assert.That(Precursors(entries), Is.EquivalentTo(Precursors(expected)));
+        Assert.That(entries.Select(e => e.BaseSequence.Length), Has.Some.GreaterThan(30), "longer than Koina's models take");
+        var sequences = entries.Select(e => e.FullSequence).ToList();
+        Assert.That(entries.Select(e => e.RetentionTime), Is.EqualTo(PostSearchAnalysisTask.ChronologerBiognosysIrt(sequences, 1)).Within(0.01));
+
+        static double OtherScale(double modelIrt) => 0.8 * modelIrt - 20;
+        string given = Path.Combine(folder, "given.msl");
+        var first = proteins.Take(100).Select(p => p.Accession).ToHashSet();
+        var givenEntries = expected.Where(e => first.Contains(e.ProteinAccession.Replace("DECOY_", "").Replace("_f1", ""))).ToList();
+        foreach (var e in givenEntries)
+            e.RetentionTime = OtherScale(e.RetentionTime);
+        MslLibrary.Save(given, givenEntries);
+
+        (warnings, output) = Search("lacked", new DiaLibrarySearchTaskParameters { PredictProteinsNotInLibrary = true }, given, fasta);
+
+        Assert.That(zenodo.Requests, Is.EqualTo(1), "the weights are downloaded once");
+        Assert.That(warnings, Has.One.StartsWith("PredictProteinsNotInLibrary is on").And.Contains("retention times, on this computer, the times put on"));
+        var added = EntriesOf(output, "DiaPredictedProteinsNotInLibrary.msl");
+        Assert.That(added, Is.Not.Empty);
+        var added1 = PostSearchAnalysisTask.ChronologerBiognosysIrt(added.Select(e => e.FullSequence).ToList(), 1);
+        Assert.That(added.Select((e, i) => e.RetentionTime - OtherScale(added1[i])), Has.All.InRange(-0.05, 0.05));
+    }
+
+    /// <summary>
+    /// ChronologerPtm gives a peptide it cannot take no time, so the builder leaves it out: too short, too long, or with a
+    /// modification it does not know, for which it must not give the unmodified peptide's time. It reads mzLib sequences only.
+    /// </summary>
+    [Test]
+    public void TheLocalTimesAreGivenInOrderAndNoneWhereTheModelHasNone()
+    {
+        string[] sequences = ["AGTCVLVEGDR", "SHORT", "AGTM[Common Variable:Oxidation on M]VLVEGDR", new string('A', 50) + "K", "AGTW[Common Biological:NotAModification on W]VLVEGDR"];
+        var (_, irt) = DiaLibrarySearchTask.LocalModels(maxThreads: 2);
+
+        var predictions = irt.Predict(sequences.Select(s => new RetentionTimePredictionInput(s)).ToList());
+
+        Assert.That(predictions.Select(p => p.FullSequence), Is.EqualTo(sequences));
+        Assert.That(predictions.Select(p => p.PredictedRetentionTime.HasValue), Is.EqualTo(new[] { true, false, true, false, false }));
+        Assert.That(irt.ValidInputsMask, Is.EqualTo(new[] { true, false, true, false, false }));
+        Assert.That(predictions[2].PredictedRetentionTime, Is.Not.EqualTo(predictions[0].PredictedRetentionTime).Within(0.01));
+        Assert.Throws<NotSupportedException>(() => irt.Predict([new RetentionTimePredictionInput("PEPTIDEK") { SequenceParser = Readers.ProForma.ProFormaSequenceParser.Instance }]));
+    }
+
+    /// <summary>A weights file that is not the published one is refused, not predicted with and not replaced.</summary>
+    [Test]
+    public void WeightsThatAreNotThePublishedOnesAreRefused()
+    {
+        LocalModelWeights.FolderForTests = Path.Combine(_directory, "wrongweights");
+        LocalModelWeightsTests.Publish(100);
+        var zenodo = new LocalModelWeightsTests.StubHandler(System.Net.HttpStatusCode.OK, []);
+        LocalModelWeights.HandlerForTests = zenodo;
+        Directory.CreateDirectory(LocalModelWeights.Folder);
+        File.WriteAllText(LocalModelWeights.FilePath, "not weights");
+
+        var e = Assert.Throws<MetaMorpheusException>(() => new DiaLibrarySearchTask().FetchWeights())!;
+
+        Assert.That(e.Message, Does.Contain("Delete it and download it again"));
+        Assert.That(zenodo.Requests, Is.Zero);
+    }
+
+    /// <summary>Where Torch's native library does not load, the task says what to do; the shape is TorchSharp's own.</summary>
+    [Test]
+    public void ModelsWhoseNativeLibraryIsMissingSayWhatToDoInstead()
+    {
+        var models = new CannedProsit { Failure = new TypeInitializationException("TorchSharp.torch", new DllNotFoundException("Unable to load DLL 'LibTorchSharp'")) };
+
+        var e = Assert.Throws<MetaMorpheusException>(() => PredictFrom(Proteins(3), models, out _))!;
+
+        Assert.That(e.Message, Does.Contain("LibTorchSharp").And.Contain("LibraryModels = \"Koina\"").And.Contain(".msl"));
     }
 
     /// <summary>
@@ -2094,23 +2208,29 @@ public class DiaLibrarySearchTaskTests
         Assert.That(DiaLibrarySearchTask.PredictionUnsupported(new CommonParameters(dissociationType: DissociationType.CID), new DiaLibrarySearchTaskParameters(), model), Is.Null);
     }
 
-    /// <summary>The task refuses an unpredictable search before asking Koina, and says to give it an .msl library instead.</summary>
-    [Test]
-    public void TheTaskRefusesAnUnpredictableSearchBeforeAskingKoina()
+    /// <summary>
+    /// The task refuses an unpredictable search before asking Koina or downloading the local model's weights, by the limits
+    /// of the models it was set to use, and says to give it an .msl library instead.
+    /// </summary>
+    [TestCase(DiaLibraryModels.Local, "Prosit2026MetaMorpheusPTM")]
+    [TestCase(DiaLibraryModels.Koina, "Prosit_2025_intensity_40PTM")]
+    public void TheTaskRefusesAnUnpredictableSearchBeforePredictingAnything(DiaLibraryModels models, string model)
     {
-        string folder = Path.Combine(_directory, "etd");
+        string folder = Path.Combine(_directory, "etd" + models);
         Directory.CreateDirectory(folder);
+        LocalModelWeights.FolderForTests = Path.Combine(folder, "models");
+        var zenodo = new LocalModelWeightsTests.StubHandler(System.Net.HttpStatusCode.OK, []);
+        LocalModelWeights.HandlerForTests = zenodo;
         string fasta = WriteProteins(folder, Proteins(5));
         string mzml = WriteRunMzml(folder, SyntheticDiaRun.Build(20, _ => true));
         string output = Path.Combine(folder, "output", "Task1");
         Directory.CreateDirectory(output);
-        var models = new CannedProsit();
-        var task = new DiaLibrarySearchTask { CommonParameters = new CommonParameters(dissociationType: DissociationType.ETD), PredictionModels = () => (models.Intensity, models.Irt) };
+        var task = new DiaLibrarySearchTask(new DiaLibrarySearchTaskParameters { LibraryModels = models }) { CommonParameters = new CommonParameters(dissociationType: DissociationType.ETD) };
 
         var e = Assert.Throws<MetaMorpheusException>(() => task.RunTask(output, [new DbForTask(fasta, false)], [mzml], "Task1"))!;
 
-        Assert.That(e.Message, Does.Contain("ETD").And.Contain(".msl"));
-        Assert.That(models.Calls, Is.Zero);
+        Assert.That(e.Message, Does.Contain("ETD").And.Contain(".msl").And.Contain(model + " predicts"));
+        Assert.That(zenodo.Requests, Is.Zero);
     }
 
     /// <summary>With neither a library nor proteins to predict one from, the task says it needs one or the other.</summary>
@@ -2190,9 +2310,9 @@ public class DiaLibrarySearchTaskTests
 }
 
 /// <summary>
-/// Live: a small library through the real Prosit 2025 models on Koina, with the task's default modifications
-/// (carbamidomethyl on C fixed, oxidation on M variable), so MetaMorpheus's own modifications are shown to reach Prosit.
-/// Skipped when Koina cannot be reached.
+/// Live: a small library through the real models, Prosit 2025 on Koina and the local ones, whose weights come from Zenodo, with the task's default modifications
+/// (carbamidomethyl on C fixed, oxidation on M variable), so MetaMorpheus's own modifications are shown to reach the models.
+/// Skipped when Koina or Zenodo cannot be reached.
 /// </summary>
 [TestFixture]
 [Category("ExternalService")]
@@ -2200,10 +2320,22 @@ public class DiaLibrarySearchTaskTests
 [ExcludeFromCodeCoverage]
 public class DiaPredictedLibraryLiveTests
 {
-    [Test]
-    public void ASmallLibraryIsPredictedThroughKoina()
+    [TestCase(DiaLibraryModels.Koina)]
+    [TestCase(DiaLibraryModels.Local)]
+    public void ASmallLibraryIsPredicted(DiaLibraryModels models)
     {
-        var (intensity, irt) = DiaLibrarySearchTask.KoinaModels();
+        var (intensity, irt) = models == DiaLibraryModels.Koina ? DiaLibrarySearchTask.KoinaModels() : DiaLibrarySearchTask.LocalModels(maxThreads: 2);
+        if (models == DiaLibraryModels.Local)
+        {
+            try
+            {
+                new DiaLibrarySearchTask().FetchWeights();
+            }
+            catch (MetaMorpheusException e) when (e.InnerException is HttpRequestException)
+            {
+                Assert.Ignore($"Zenodo unavailable: {e.Message}");
+            }
+        }
         var fixedModifications = GlobalVariables.AllModsKnown.Where(m => m.IdWithMotif == "Carbamidomethyl on C" && m.ModificationType == "Common Fixed").Take(1).ToList();
         var variableModifications = GlobalVariables.AllModsKnown.Where(m => m.IdWithMotif == "Oxidation on M" && m.ModificationType == "Common Variable").Take(1).ToList();
         List<MslLibraryEntry> entries;
@@ -2228,27 +2360,5 @@ public class DiaPredictedLibraryLiveTests
         Assert.That(entries.Where(e => !e.IsDecoy && e.BaseSequence.StartsWith("MSLPDK")).Select(e => e.FullSequence), Has.Some.Contain("Oxidation"),
             "and its variable oxidation");
         Assert.That(entries.Where(e => e.IsDecoy).Select(e => e.ProteinAccession), Has.All.StartWith("DECOY_P1_f1"));
-    }
-}
-
-/// <summary>ChronologerPtm as the library builder's retention-time model. Its weights are in mzLib, so nothing is downloaded.</summary>
-[TestFixture]
-public class ChronologerPtmIrtModelTests
-{
-    private const string Plain = "AGTCVLVEGDR", Oxidized = "AGTM[Common Variable:Oxidation on M]VLVEGDR";
-
-    [Test]
-    public void ItGivesMzLibsOwnTimesInOrderAndNoneWhereItHasNone()
-    {
-        string[] sequences = [Plain, "SHORT", Oxidized, new string('A', 50) + "K", "AGTW[Common Biological:NotAModification on W]VLVEGDR"];
-        var predictions = new ChronologerPtmIrtModel(2).Predict(sequences.Select(s => new RetentionTimePredictionInput(s)).ToList());
-
-        Assert.That(predictions.Select(p => p.FullSequence), Is.EqualTo(sequences));
-        Assert.That(predictions.Select(p => p.PredictedRetentionTime.HasValue), Is.EqualTo(new[] { true, false, true, false, false }),
-            "too short, too long, and a modification it does not know get no time, not the unmodified peptide's");
-        using var direct = Chromatography.RetentionTimePrediction.Chronologer.ChronologerRetentionTimePredictor.CreatePtmOnIrtScale();
-        foreach (int i in new[] { 0, 2 })
-            Assert.That(predictions[i].PredictedRetentionTime!.Value,
-                Is.EqualTo(direct.PredictRetentionTimeEquivalent(new Proteomics.ProteolyticDigestion.PeptideWithSetModifications(sequences[i], GlobalVariables.AllModsKnownDictionary), out _)!.Value).Within(0.01));
     }
 }

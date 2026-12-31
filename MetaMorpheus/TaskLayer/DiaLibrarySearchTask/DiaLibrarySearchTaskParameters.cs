@@ -69,7 +69,7 @@ public class DiaLibrarySearchTaskParameters
 
     /// <summary>
     /// The precursor charges a predicted library holds, when the search is given proteins and no library
-    /// (<see cref="DiaLibrarySearchTask"/>). 2 and 3 by default, as in the benchmark libraries; Prosit 2025 takes 1 to 6.
+    /// (<see cref="DiaLibrarySearchTask"/>). 2 and 3 by default, as in the benchmark libraries; the models take 1 to 6.
     /// </summary>
     public List<int> LibraryPrecursorCharges { get; set; } = [2, 3];
 
@@ -104,9 +104,8 @@ public class DiaLibrarySearchTaskParameters
     /// <summary>
     /// With a library given, whether the protein-database proteins it names no target of (the contaminants, say) are
     /// predicted too, complete with decoys, as a library is predicted when none is given
-    /// (<see cref="LibraryModels"/>), their times put on the library's own iRT scale by a fit to its targets, and searched with it. Off by
-    /// default: a search given a library otherwise runs offline, and should
-    /// not start depending on Koina's uptime.
+    /// (<see cref="LibraryModels"/>), their times put on the library's own iRT scale by a fit to its targets, and searched with
+    /// it. Off by default: a given library is otherwise searched as it is.
     /// </summary>
     public bool PredictProteinsNotInLibrary { get; set; }
 

@@ -14,7 +14,7 @@ namespace GuiFunctions.Util;
 /// </summary>
 /// <remarks>
 /// Only the form of each value is checked here. What a prediction model can take (its charges, its NCE) is the task's to
-/// refuse, with a message, before it asks Koina: the window does not restate the model's limits.
+/// refuse, with a message, before it predicts: the window does not restate the model's limits.
 /// </remarks>
 public static class TaskWindowDiaLibrarySearch
 {

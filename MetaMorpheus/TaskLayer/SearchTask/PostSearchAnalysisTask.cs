@@ -446,11 +446,7 @@ namespace TaskLayer
         /// </summary>
         private List<LibrarySpectrum> PredictLocally(List<FragmentIntensityPredictionInput> inputs)
         {
-            var model = new Prosit2026MetaMorpheusPTM(LocalModelWeights.FilePath)
-            {
-                ModHandlingMode = Omics.SequenceConversion.SequenceConversionHandlingMode.ReturnNull,
-                FragmentIonMappingMode = FragmentIonMappingMode.MapToInputFullSequence,
-            };
+            var model = LocalSpectrumModel();
             _predictionReport.Model = model.ModelName;
             _predictionReport.Source = $"on this computer, weights https://doi.org/{LocalModelWeights.VersionDoi}";
             // This model needs the fragmentation type, which Prosit 2020 does not take, and refuses an input without it.
@@ -458,6 +454,13 @@ namespace TaskLayer
             model.Predict(inputs.Select(i => i with { FragmentationType = nameof(DissociationType.HCD) }).ToList());
             return LibrarySpectraFrom(model);
         }
+
+        /// <summary>The spectrum model that runs on this computer. Its weights are read when it first predicts, not here.</summary>
+        internal static Prosit2026MetaMorpheusPTM LocalSpectrumModel() => new(LocalModelWeights.FilePath)
+        {
+            ModHandlingMode = Omics.SequenceConversion.SequenceConversionHandlingMode.ReturnNull,
+            FragmentIonMappingMode = FragmentIonMappingMode.MapToInputFullSequence,
+        };
 
         /// <summary>
         /// Which prediction the search will use: the local weights when they are present and are the ones this build

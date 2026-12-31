@@ -591,7 +591,7 @@ namespace Test
         /// <summary>
         /// Made-up weights the real network loads, published for this test: the real ones are not redistributed here.
         /// </summary>
-        private static void PutWeightsInPlace(string latestDoi)
+        internal static void PutWeightsInPlace(string latestDoi)
         {
             using (var network = new PrositNetwork())
             {

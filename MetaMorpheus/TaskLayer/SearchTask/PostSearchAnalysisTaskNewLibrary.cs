@@ -109,7 +109,7 @@ namespace TaskLayer
                     .Select(g => new MslRunObservations(Path.GetFileNameWithoutExtension(g.Key),
                         g.Select(p => new MslRunPsm(p.FullSequence, p.BaseSequence, p.ScanPrecursorCharge, p.ScanRetentionTime)).ToList()))
                     .ToList();
-                var predict = BiognosysIrtPredictor ?? ChronologerBiognosysIrt;
+                var predict = BiognosysIrtPredictor ?? (sequences => ChronologerBiognosysIrt(sequences, CommonParameters.MaxThreadsToUsePerFile));
                 MslRetentionTimeUpdateResult result;
                 using (var untimed = MslLibrary.Load(untimedPath))
                     result = untimed.UpdateRetentionTimesAndSave(runs, predict, timedPath, predict, BiognosysIrtOptions);
@@ -149,13 +149,13 @@ namespace TaskLayer
         private static readonly MslRetentionTimeUpdateOptions BiognosysIrtOptions = new() { PredictionOffsetByLength = new double[5] };
 
         /// <summary>Chronologer on the Biognosys kit's iRT scale, for each full sequence; NaN for a peptide it cannot take.</summary>
-        private IReadOnlyList<double> ChronologerBiognosysIrt(IReadOnlyList<string> fullSequences)
+        internal static IReadOnlyList<double> ChronologerBiognosysIrt(IReadOnlyList<string> fullSequences, int maxThreads)
         {
             var asked = fullSequences.Distinct(StringComparer.Ordinal)
                 .Select(s => new SequenceToPredict(s, IBioPolymerWithSetMods.GetBaseSequenceFromFullSequence(s))).ToList();
             // ReturnNull: a modification the model does not know gives no prediction, not the unmodified peptide's
             using var chronologer = ChronologerRetentionTimePredictor.CreatePtmOnIrtScale(SequenceConversionHandlingMode.ReturnNull);
-            var irt = chronologer.PredictRetentionTimeEquivalents(asked, Math.Max(1, CommonParameters.MaxThreadsToUsePerFile))
+            var irt = chronologer.PredictRetentionTimeEquivalents(asked, Math.Max(1, maxThreads))
                 .ToDictionary(r => r.Peptide.FullSequence, r => r.PredictedValue ?? double.NaN, StringComparer.Ordinal);
             return fullSequences.Select(s => irt[s]).ToArray();
         }

@@ -16,13 +16,11 @@ using MzLibUtil;
 using Omics.BioPolymer;
 using Omics.Digestion;
 using Omics.Modifications;
-using Omics.SequenceConversion;
 using Omics.SpectralMatch.MslSpectralLibrary;
 using PredictionClients.Koina.AbstractClasses;
 using PredictionClients.Koina.Client;
 using PredictionClients.Koina.SupportedModels.FragmentIntensityModels;
 using PredictionClients.Koina.SupportedModels.RetentionTimeModels;
-using PredictionClients.Koina.Util;
 using PredictionClients.LocalModels;
 using PredictionClients.SpectralLibraryGeneration;
 using Proteomics;
@@ -41,8 +39,8 @@ namespace TaskLayer;
 /// (FASTA or XML, beside the library), the task also infers protein groups, and labels C the precursors and peptides
 /// whose proteins are all in a contaminant database.
 /// <list type="bullet">
-/// <item>Given proteins and no library, it predicts one from them first, complete with targets and decoys (Prosit 2025
-/// through Koina, <see cref="PredictLibraryEntries"/>), and says so before it starts.</item>
+/// <item>Given proteins and no library, it predicts one from them first, complete with targets and decoys (by the
+/// <see cref="DiaLibrarySearchTaskParameters.LibraryModels"/>, <see cref="PredictLibraryEntries"/>), and says so before it starts.</item>
 /// <item>Given a library, it searches that library's spectra only: a protein database beside it adds none, and results.txt
 /// says so.</item>
 /// <item>It takes one library; two or more are refused, as is a library with no decoys.</item>
@@ -602,14 +600,15 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// </summary>
     internal const string LibraryWithPredictedProteinsFileName = "DiaLibraryWithPredictedProteins.msl";
 
-    /// <summary>The notice given before the proteins a library lacks are predicted.</summary>
+    /// <summary>The notice given before the proteins a library lacks are predicted; {0} is the <see cref="ModelsNotice"/>.</summary>
     internal const string PredictedProteinsNotice = "PredictProteinsNotInLibrary is on, so the protein-database proteins the library names no target of " +
-        "are predicted, complete with decoys: Prosit 2025 spectra and retention times through Koina (network access required), the times put on the " +
+        "are predicted, complete with decoys: {0}, the times put on the " +
         "library's iRT scale. They are searched with the library.";
 
-    /// <summary>What <see cref="PredictedProteinsNotice"/> and <see cref="PredictedLibraryNotice"/> say of the models, and what they say when the models are local.</summary>
-    private const string KoinaPhrase = "Prosit 2025 spectra and retention times through Koina (network access required";
-    private const string LocalPhrase = "Prosit2026MetaMorpheusPTM spectra and ChronologerPtm retention times, on this computer (no network needed";
+    /// <summary>What the notices say of the models that predict.</summary>
+    internal static string ModelsNotice(FragmentIntensityModel intensity) => IsLocal(intensity)
+        ? "Prosit2026MetaMorpheusPTM spectra and ChronologerPtm retention times, on this computer"
+        : "Prosit 2025 spectra and retention times through Koina (network access required)";
 
     /// <summary>Refuses a library with no decoys: they are what the search estimates its FDR from.</summary>
     private static void RefuseWithoutDecoys(MslLibrary library, string path)
@@ -654,16 +653,16 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     }
 
     /// <summary>
-    /// The notice given before a library is predicted, so the user knows, before the long network step, that one is being
-    /// made, that it is complete with targets and decoys, and where it will be.
+    /// The notice given before a library is predicted, so the user knows, before the long step, that one is being
+    /// made, that it is complete with targets and decoys, and where it will be; {0} is the <see cref="ModelsNotice"/>.
     /// </summary>
     internal const string PredictedLibraryNotice = "No .msl library was given, so one is predicted from the protein databases, complete with targets and decoys: " +
-        "Prosit 2025 spectra and retention times through Koina (network access required; a proteome takes tens of minutes). " +
+        "{0}. A proteome takes tens of minutes. " +
         "It is written to the output folder as " + PredictedLibraryFileName + ", which later searches can be given as their library.";
 
     /// <summary>
-    /// Predicts each group's library (<see cref="PredictLibrary"/>), once every group's is known to be predictable: Koina is
-    /// asked for none when one file's own digestion or fragmentation would have its library refused. One group's library is
+    /// Predicts each group's library (<see cref="PredictLibrary"/>), once every group's is known to be predictable: nothing
+    /// is predicted, or downloaded, when one file's own digestion or fragmentation would have its library refused. One group's library is
     /// <see cref="PredictedLibraryFileName"/>; several are named for their proteases. A library whose digestion cannot have
     /// permuted decoys (<see cref="CannotPermute"/>) gets reversed ones, with a warning, so any protease can be searched.
     /// </summary>
@@ -672,9 +671,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         string refusal = "No .msl library was given, and one cannot be predicted from the proteins: {0}. Give the search an .msl library.",
         IReadOnlyDictionary<string, double>? libraryIrt = null)
     {
-        var (intensity, irt) = PredictionModels?.Invoke() ?? (Parameters.LibraryModels == DiaLibraryModels.Koina ? KoinaModels() : LocalModels());
-        if (IsLocal(intensity))
-            notice = notice.Replace(KoinaPhrase, LocalPhrase);
+        var (intensity, irt) = PredictionModels?.Invoke() ?? (Parameters.LibraryModels == DiaLibraryModels.Koina ? KoinaModels() : LocalModels(CommonParameters.MaxThreadsToUsePerFile));
         var paths = PathsFor(outputFolder, baseName, groups);
         var decoys = new List<DiaLibraryDecoys>();
         foreach (var group in groups)
@@ -688,7 +685,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
                 throw new MetaMorpheusException(group.Label + string.Format(CultureInfo.InvariantCulture, refusal, unpredictable));
             if (LibrarySizeWarning(IndexPartitioning.EstimatePeptides(proteins, group.Settings, digestion!, fixedModifications, variableModifications),
                     Parameters.LibraryPrecursorCharges.Count, FreeMemory()) is string tooLarge)
-                Warn(group.Label + (IsLocal(intensity) ? tooLarge.Replace("hours of Koina", "hours of prediction") : tooLarge));
+                Warn(group.Label + tooLarge);
 
             string? why = Parameters.LibraryDecoys == DiaLibraryDecoys.Permuted ? CannotPermute(proteins, digestion!) : null;
             decoys.Add(why is null ? Parameters.LibraryDecoys : DiaLibraryDecoys.Reversed);
@@ -696,6 +693,9 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
                 Warn($"{group.Label}Permuted decoys cannot be made for {group.Protease}, so this library's decoys are reversed proteins. Reversed decoys are easier to reject " +
                     $"than permuted ones, so expect somewhat more false matches than the q-values say. Why: {why}");
         }
+        if (IsLocal(intensity))
+            FetchWeights();
+        notice = string.Format(CultureInfo.InvariantCulture, notice, ModelsNotice(intensity));
         return groups.Select((group, g) => (paths[g], PredictLibrary(paths[g], taskId, proteins, group, decoys[g], fixedModifications, variableModifications, intensity, irt,
             notice.Replace(baseName, Path.GetFileName(paths[g])), libraryIrt), decoys[g])).ToList();
     }
@@ -721,7 +721,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         return paths;
     }
 
-    /// <summary>A predicted library is called large from here: about 4 hours of Koina, at <see cref="PrecursorsPerHour"/>.</summary>
+    /// <summary>A predicted library is called large from here: about 4 hours of prediction, at <see cref="PrecursorsPerHour"/>.</summary>
     internal const long LargeLibraryPrecursors = 20_000_000;
 
     // What a build costs, from the benchmark library of 5.25 million precursors: 57 minutes through Koina and a 3.6 GB file, so
@@ -731,7 +731,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     private const long HeapBytesPerPrecursor = 3_400;
 
     /// <summary>
-    /// What to tell the user of a library that will need more memory than is free, or hours of Koina, or null for any other.
+    /// What to tell the user of a library that will need more memory than is free, or hours of prediction, or null for any other.
     /// It goes by the library's size, not by a setting: many missed cleavages are no trouble with few proteins.
     /// </summary>
     /// <param name="peptides">The target peptides expected, modified forms included.</param>
@@ -746,7 +746,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         static string Gb(double bytes) => (bytes / (1L << 30)).ToString("N0", CultureInfo.InvariantCulture) + " GB";
         double fileBytes = precursors * (MslWriter.EstimateFileSize(1_000_000, FragmentsPerPrecursor, avgStringBytes: 20) / 1e6);
         return $"This predicted library will be large: about {(precursors / 1e6).ToString("N0", CultureInfo.InvariantCulture)} million precursors, decoys included. " +
-            $"Expect about {(precursors / PrecursorsPerHour).ToString("N0", CultureInfo.InvariantCulture)} hours of Koina and a file of about {Gb(fileBytes)}. Building it takes about {Gb(heapBytes)} of memory" +
+            $"Expect about {(precursors / PrecursorsPerHour).ToString("N0", CultureInfo.InvariantCulture)} hours of prediction and a file of about {Gb(fileBytes)}. Building it takes about {Gb(heapBytes)} of memory" +
             (outOfMemory ? $", and this computer has {Gb(freeBytes)} free, so it is likely to fail. " : ". ") +
             "Fewer proteins, missed cleavages, variable modifications or precursor charges make it smaller.";
     }
@@ -781,7 +781,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
 
     /// <summary>
     /// Predicts a group's library from the proteins and writes it to the path given, so it can be searched again. The call
-    /// blocks for as long as Koina takes (a proteome is tens of minutes). Returns its results.txt line.
+    /// blocks for as long as the models take (a proteome is tens of minutes). Returns its results.txt line.
     /// </summary>
     private string PredictLibrary(string path, string taskId, List<Protein> proteins, RunGroup group, DiaLibraryDecoys decoys, List<Modification> fixedModifications,
         List<Modification> variableModifications, FragmentIntensityModel intensity, RetentionTimeModel irt, string notice, IReadOnlyDictionary<string, double>? libraryIrt)
@@ -791,7 +791,8 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         bool local = IsLocal(intensity);
         Status($"Predicting a library from {proteins.Count} proteins {(local ? "on this computer" : "through Koina (network access required)")}...", taskId);
         var entries = PredictLibraryEntries(proteins, group.Settings, Parameters, decoys, fixedModifications, variableModifications, intensity, irt, out var result);
-        var onto = libraryIrt is null ? null : PutOntoLibraryIrt(entries, libraryIrt, irt is ChronologerPtmIrtModel chronologer ? chronologer.PredictIrt : MslPredictedRetentionTimes.FromKoina(irt));
+        var onto = libraryIrt is null ? null : PutOntoLibraryIrt(entries, libraryIrt, irt is ChronologerPtmIrtModel
+            ? sequences => PostSearchAnalysisTask.ChronologerBiognosysIrt(sequences, CommonParameters.MaxThreadsToUsePerFile) : MslPredictedRetentionTimes.FromKoina(irt));
         MslLibrary.Save(path, entries);
         FinishedWritingFile(path, new List<string> { taskId });
         return $"Library: {fileName}, predicted from the protein databases ({proteins.Count} proteins), complete with targets and decoys: " +
@@ -846,11 +847,15 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
          new Prosit2025iRT40PTM(maxNumberOfBatchesPerRequest: PostSearchAnalysisTask.MaxConcurrentPredictionRequests));
 
     /// <summary>
-    /// The models that run on this computer: the Smith lab's fine-tuned Prosit and ChronologerPtm. mzLib carries the second's
-    /// weights and not the first's, so those are downloaded if they are not here yet.
+    /// The models that run on this computer: the Smith lab's fine-tuned Prosit and ChronologerPtm. The first needs weights that
+    /// mzLib does not carry (<see cref="FetchWeights"/>).
     /// </summary>
+    internal static (FragmentIntensityModel Intensity, RetentionTimeModel Irt) LocalModels(int maxThreads) =>
+        (PostSearchAnalysisTask.LocalSpectrumModel(), new ChronologerPtmIrtModel(maxThreads));
+
+    /// <summary>Downloads the local spectrum model's weights, with a warning, if they are not on this computer yet.</summary>
     /// <exception cref="MetaMorpheusException">The weights here are not the published ones, or could not be downloaded.</exception>
-    private (FragmentIntensityModel Intensity, RetentionTimeModel Irt) LocalModels()
+    internal void FetchWeights()
     {
         var state = LocalModelWeights.Check(out string problem);
         if (state == LocalModelWeights.State.WrongContent)
@@ -860,19 +865,14 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             Warn($"The spectrum model's weights are not on this computer, so they are downloaded once from https://doi.org/{LocalModelWeights.VersionDoi} to {LocalModelWeights.Folder}.");
             LocalModelWeights.Download();
         }
-        return (new Prosit2026MetaMorpheusPTM(LocalModelWeights.FilePath)
-        {
-            ModHandlingMode = SequenceConversionHandlingMode.ReturnNull,
-            FragmentIonMappingMode = FragmentIonMappingMode.MapToInputFullSequence,
-        }, new ChronologerPtmIrtModel(CommonParameters.MaxThreadsToUsePerFile));
     }
 
     private static bool IsLocal(FragmentIntensityModel model) => model is Prosit2026MetaMorpheusPTM;
 
     /// <summary>
     /// Why a library cannot be predicted for this search with this model, or null when it can: the model's own fragmentation
-    /// types and precursor charges (mzLib's), a protease's digestion, and a collision energy above 0. Checked before Koina is
-    /// asked, since mzLib's builder would ask for every retention time first and then count each refused input as not predicted.
+    /// types and precursor charges (mzLib's), a protease's digestion, and a collision energy above 0. Checked before anything is
+    /// predicted, since mzLib's builder would ask for every retention time first and then count each refused input as not predicted.
     /// </summary>
     /// <param name="commonParameters">The settings of the runs the library is for.</param>
     internal static string? PredictionUnsupported(CommonParameters commonParameters, DiaLibrarySearchTaskParameters parameters, FragmentIntensityModel intensityModel)
@@ -893,12 +893,13 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
 
     /// <summary>
     /// A predicted library's entries, targets and decoys (mzLib's <see cref="MslLibraryBuilder"/>), digested as the search's
-    /// settings say but stopped at the longest peptide the models take. What Koina cannot predict is counted in <paramref name="result"/>.
+    /// settings say but stopped at the longest peptide the models take. What they cannot predict is counted in <paramref name="result"/>.
     /// </summary>
     /// <exception cref="MetaMorpheusException">
     /// Permuted decoys cannot be made for these proteins (with the setting to use instead), or Koina could not be reached or
     /// did not answer in time (with what it needs, and the way round it: an .msl library). Koina refusing the inputs
-    /// (<see cref="KoinaInputRejectedException"/>) and any other failure are thrown as they are.
+    /// (<see cref="KoinaInputRejectedException"/>) and any other failure are thrown as they are. Or the local models' native
+    /// library could not be loaded.
     /// </exception>
     internal static List<MslLibraryEntry> PredictLibraryEntries(IReadOnlyList<Protein> proteins, CommonParameters commonParameters, DiaLibrarySearchTaskParameters parameters,
         DiaLibraryDecoys decoys, List<Modification> fixedModifications, List<Modification> variableModifications, FragmentIntensityModel intensityModel, RetentionTimeModel irtModel,
@@ -920,6 +921,12 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
             throw new MetaMorpheusException($"The library could not be predicted through Koina ({e.GetType().Name}: {e.Message}). " +
                 $"Predicting a library needs network access to Koina ({HTTP.ModelsURL}); without it, give the search an .msl library.", e);
         }
+        catch (Exception e) when (e.GetBaseException() is DllNotFoundException missing)
+        {
+            // TorchSharp's native libraries do not load on every platform
+            throw new MetaMorpheusException($"The library could not be predicted on this computer, because the models' native library could not be loaded ({missing.Message.Trim()}). " +
+                "Reinstalling MetaMorpheus should restore it; or set LibraryModels = \"Koina\", or give the search an .msl library.", e);
+        }
     }
 
     /// <summary>The search's digestion, stopped at the longest peptide both models take.</summary>
@@ -934,7 +941,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// Each target's permuted decoy, the benchmark libraries' recipe: mzLib's entrapment generator, fold 1 of 3, seed 1, named
     /// DECOY_&lt;accession&gt;_f1, with no peptide equal to a target's. The generator makes entrapment, so each is marked a
     /// decoy instead, and it refuses a contaminant, so a contaminant goes in as a plain copy. The builder asks for them before
-    /// it digests or asks Koina anything.
+    /// it digests or predicts anything.
     /// </summary>
     /// <exception cref="MetaMorpheusException">The generator refuses these proteins or this digestion, with the setting to use instead.</exception>
     private static IReadOnlyList<Protein> PermutedDecoys(IReadOnlyList<Protein> targets, DigestionParams digestion)
