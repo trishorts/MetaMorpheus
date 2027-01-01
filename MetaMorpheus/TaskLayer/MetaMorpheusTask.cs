@@ -2396,7 +2396,7 @@ namespace TaskLayer
             Toml.WriteFile(indexEngine.CommonParameters.DigestionParams, Path.Combine(Path.GetDirectoryName(fileName), "DigestionParameters.toml"), tomlConfig);
         }
 
-        private static string GenerateOutputFolderForIndices(List<DbForTask> dbFilenameList)
+        private protected static string GenerateOutputFolderForIndices(List<DbForTask> dbFilenameList)
         {
             var pathToIndexes = Path.Combine(Path.GetDirectoryName(dbFilenameList.First().FilePath), IndexFolderName);
             if (!File.Exists(pathToIndexes))

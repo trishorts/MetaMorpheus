@@ -389,7 +389,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
         }
 
         // Every library is predicted before any run is searched, so a failure there costs no search
-        var predicted = predict ? PredictLibraries(OutputFolder, taskId, proteins!, fixedModifications, variableModifications, groups)
+        var predicted = predict ? PredictLibraries(OutputFolder, taskId, proteins!, fixedModifications, variableModifications, groups, reuseFor: proteinDatabases)
             : addLacked && proteins is { Count: > 0 } ? AddProteinsNotInLibrary(OutputFolder, taskId, libraries[0].FilePath, proteins, fixedModifications, variableModifications, groups)
             : null;
         bool mixedDecoys = predicted?.Select(library => library.Decoys).Distinct().Count() > 1;
@@ -652,7 +652,7 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// </summary>
     internal const string PredictedLibraryNotice = "No .msl library was given, so one is predicted from the protein databases, complete with targets and decoys: " +
         "Prosit 2025 spectra and retention times through Koina (network access required; a proteome takes tens of minutes). " +
-        "It is written to the output folder as " + PredictedLibraryFileName + ", which later searches can be given as their library.";
+        "It is written to the output folder as " + PredictedLibraryFileName + ", which later searches with the same databases and settings reuse while it is there, and any search can be given as its library.";
 
     /// <summary>
     /// Predicts each group's library (<see cref="PredictLibrary"/>), once every group's is known to be predictable: Koina is
@@ -660,14 +660,18 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
     /// <see cref="PredictedLibraryFileName"/>; several are named for their proteases. A library whose digestion cannot have
     /// permuted decoys (<see cref="CannotPermute"/>) gets reversed ones, with a warning, so any protease can be searched.
     /// </summary>
+    /// <param name="reuseFor">The databases the proteins are from, to reuse the library an earlier search predicted from them
+    /// (<see cref="ReusableLibrary"/>) and to let a later one reuse this; null to predict whatever is there.</param>
     private List<(string Path, string Summary, DiaLibraryDecoys Decoys)> PredictLibraries(string outputFolder, string taskId, List<Protein> proteins, List<Modification> fixedModifications,
         List<Modification> variableModifications, List<RunGroup> groups, string baseName = PredictedLibraryFileName, string notice = PredictedLibraryNotice,
         string refusal = "No .msl library was given, and one cannot be predicted from the proteins: {0}. Give the search an .msl library.",
-        IReadOnlyDictionary<string, double>? libraryIrt = null)
+        IReadOnlyDictionary<string, double>? libraryIrt = null, List<DbForTask>? reuseFor = null)
     {
         var (intensity, irt) = PredictionModels?.Invoke() ?? KoinaModels();
         var paths = PathsFor(outputFolder, baseName, groups);
         var decoys = new List<DiaLibraryDecoys>();
+        var madeFrom = new List<string>();
+        var reused = new List<(string Path, string Summary)?>();
         foreach (var group in groups)
         {
             string? unpredictable = PredictionUnsupported(group.Settings, Parameters, intensity);
@@ -677,19 +681,93 @@ public class DiaLibrarySearchTask : MetaMorpheusTask
                     $"that the models can predict (at most {digestion.MaxLength})";
             if (unpredictable is not null)
                 throw new MetaMorpheusException(group.Label + string.Format(CultureInfo.InvariantCulture, refusal, unpredictable));
-            if (LibrarySizeWarning(IndexPartitioning.EstimatePeptides(proteins, group.Settings, digestion!, fixedModifications, variableModifications),
-                    Parameters.LibraryPrecursorCharges.Count, FreeMemory()) is string tooLarge)
-                Warn(group.Label + tooLarge);
-
             string? why = Parameters.LibraryDecoys == DiaLibraryDecoys.Permuted ? CannotPermute(proteins, digestion!) : null;
             decoys.Add(why is null ? Parameters.LibraryDecoys : DiaLibraryDecoys.Reversed);
             if (why is not null)
                 Warn($"{group.Label}Permuted decoys cannot be made for {group.Protease}, so this library's decoys are reversed proteins. Reversed decoys are easier to reject " +
                     $"than permuted ones, so expect somewhat more false matches than the q-values say. Why: {why}");
+
+            madeFrom.Add(reuseFor is null ? "" : WhatALibraryIsMadeFrom(proteins, group.Settings, decoys[^1], fixedModifications, variableModifications, intensity, irt, reuseFor));
+            reused.Add(reuseFor is null ? null : ReusableLibrary(madeFrom[^1], reuseFor));
+            if (reused[^1] is null && LibrarySizeWarning(IndexPartitioning.EstimatePeptides(proteins, group.Settings, digestion!, fixedModifications, variableModifications),
+                    Parameters.LibraryPrecursorCharges.Count, FreeMemory()) is string tooLarge)
+                Warn(group.Label + tooLarge);
         }
-        return groups.Select((group, g) => (paths[g], PredictLibrary(paths[g], taskId, proteins, group, decoys[g], fixedModifications, variableModifications, intensity, irt,
-            notice.Replace(baseName, Path.GetFileName(paths[g])), libraryIrt), decoys[g])).ToList();
+        return groups.Select((group, g) =>
+        {
+            if (reused[g] is var (path, made))
+            {
+                Warn($"{group.Label}No .msl library was given, and an earlier search predicted one from the same databases with the same settings, so that one is searched: {path}. Delete it to have it predicted again.");
+                return (path, $"{made}; predicted by an earlier search and reused from {path}", decoys[g]);
+            }
+            string summary = PredictLibrary(paths[g], taskId, proteins, group, decoys[g], fixedModifications, variableModifications, intensity, irt,
+                notice.Replace(baseName, Path.GetFileName(paths[g])), libraryIrt);
+            if (reuseFor is not null)
+                NoteForReuse(paths[g], summary, madeFrom[g], reuseFor);
+            return (paths[g], summary, decoys[g]);
+        }).ToList();
     }
+
+    /// <summary>The note beside a database, in a folder of <see cref="MetaMorpheusTask.IndexFolderName"/>, of a library predicted from it (<see cref="NoteForReuse"/>).</summary>
+    internal const string PredictedLibraryNoteFileName = "predictedLibrary.params";
+
+    /// <summary>
+    /// Everything a predicted library depends on, as text to compare whole: what the modern search's index depends on (the databases'
+    /// content, the modifications, the digestion: <see cref="IndexingEngine.ToString"/>), the library's own settings, the models, and
+    /// the builds of the code that digests, makes the decoys and predicts, since another release can make other decoys from the same proteins.
+    /// </summary>
+    private string WhatALibraryIsMadeFrom(List<Protein> proteins, CommonParameters settings, DiaLibraryDecoys decoys, List<Modification> fixedModifications,
+        List<Modification> variableModifications, FragmentIntensityModel intensity, RetentionTimeModel irt, List<DbForTask> databases)
+    {
+        var index = new IndexingEngine(proteins, variableModifications, fixedModifications, null, null, null, 0, DecoyType.None, settings, FileSpecificParameters, 0, false,
+            databases.Select(db => new FileInfo(db.FilePath)).ToList(), TargetContaminantAmbiguity.RemoveContaminant, []);
+        Type[] madeBy = [typeof(DiaLibrarySearchTask), typeof(MslLibraryBuilder), typeof(EntrapmentProteinGenerator), typeof(Protein), intensity.GetType(), irt.GetType()];
+        return string.Join('\n',
+            $"Models: {intensity.ModelName}, {irt.ModelName}",
+            $"NCE: {Parameters.LibraryNce}",
+            $"Charges: {string.Join(",", Parameters.LibraryPrecursorCharges)}",
+            $"Decoys: {decoys}",
+            $"Contaminant databases: {string.Join(",", databases.Select(db => db.IsContaminant))}",
+            $"Builds: {string.Join(",", madeBy.Select(t => t.Module.ModuleVersionId))}",
+            index.ToString().ReplaceLineEndings("\n"));
+    }
+
+    /// <summary>
+    /// The library an earlier search predicted from the same things, by the note it left beside a database, with its results.txt line; null when
+    /// there is none, or the file has since been moved, deleted or changed.
+    /// </summary>
+    private static (string Path, string Summary)? ReusableLibrary(string madeFrom, List<DbForTask> databases)
+    {
+        foreach (string folder in databases.Select(db => Path.Combine(Path.GetDirectoryName(db.FilePath)!, IndexFolderName)).Distinct().Where(Directory.Exists))
+            foreach (string note in Directory.EnumerateFiles(folder, PredictedLibraryNoteFileName, SearchOption.AllDirectories))
+            {
+                string[] parts = File.ReadAllText(note).Split('\n', 4);
+                if (parts.Length == 4 && parts[3] == madeFrom && FileStamp(parts[0]) == parts[1])
+                    return (parts[0], parts[2]);
+            }
+        return null;
+    }
+
+    /// <summary>
+    /// Leaves a note beside the first database of where a predicted library is and what it was made from, for <see cref="ReusableLibrary"/>.
+    /// The library itself stays in its output folder: a proteome's is gigabytes. A database folder that cannot be written to costs only the reuse.
+    /// </summary>
+    private void NoteForReuse(string path, string summary, string madeFrom, List<DbForTask> databases)
+    {
+        path = Path.GetFullPath(path);
+        try
+        {
+            File.WriteAllText(Path.Combine(GenerateOutputFolderForIndices(databases), PredictedLibraryNoteFileName), string.Join('\n', path, FileStamp(path), summary, madeFrom));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Warn($"Later searches will not reuse {path} unless they are given it, because no note of it could be left beside the database: {e.Message}");
+        }
+    }
+
+    /// <summary>A file's size and last write time, or null when it is not there.</summary>
+    private static string? FileStamp(string path) =>
+        new FileInfo(path) is { Exists: true } file ? string.Create(CultureInfo.InvariantCulture, $"{file.Length} {file.LastWriteTimeUtc.Ticks}") : null;
 
     /// <summary>
     /// A file for each group: the name given for one group, and for several, the name with each one's protease, and a number

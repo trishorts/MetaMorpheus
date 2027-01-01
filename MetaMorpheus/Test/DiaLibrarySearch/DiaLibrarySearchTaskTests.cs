@@ -1260,6 +1260,10 @@ public class DiaLibrarySearchTaskTests
 
         public sealed class FakeIntensity(CannedProsit owner) : Prosit2025Intensity40PTM
         {
+            /// <summary>Another model's name, when a test needs one.</summary>
+            public string? Name { get; set; }
+            public override string ModelName => Name ?? base.ModelName;
+
             private static readonly string[] Ions = ["y3+1", "y4+1", "y5+1", "y6+1", "y7+1", "y8+1", "b3+1", "b4+1"];
 
             protected override Task<string> SendInferenceRequestAsync(string modelName, Dictionary<string, object> request, CancellationToken cancellationToken) =>
@@ -1382,6 +1386,72 @@ public class DiaLibrarySearchTaskTests
             && e.PrecursorMz >= SyntheticDiaRun.FirstWindowLowMz && e.PrecursorMz < SyntheticDiaRun.FirstWindowLowMz + SyntheticDiaRun.WindowCount * SyntheticDiaRun.WindowWidth);
         Assert.That(found, Is.InRange(planted * 7 / 10, planted * 11 / 10), "most planted targets are found, few others");
         Assert.That(File.Exists(Path.Combine(output, "AllDiaProteinGroups.tsv")), "the decoys name decoy proteins, so protein groups are inferred");
+    }
+
+    /// <summary>
+    /// A second search of the same database with the same settings searches the library the first predicted, asks the models nothing and
+    /// finds the same. Any change to what the library was made from, or to the file itself, has it predicted again.
+    /// </summary>
+    [Test]
+    public void APredictedLibraryIsReusedWhileNothingItWasMadeFromHasChanged()
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(_directory, "reused")).FullName;
+        var proteins = Proteins(150);
+        string fasta = WriteProteins(folder, proteins);
+        string[] runs = [WriteRun(folder, "run", SyntheticDiaRun.Plant(PredictFrom(proteins, new CannedProsit(), out _), e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0, withMs1: true))];
+        var models = new CannedProsit();
+        int searches = 0;
+        (string Output, bool Predicted) Search(DiaLibrarySearchTaskParameters? parameters = null, CommonParameters? commonParameters = null)
+        {
+            int before = models.Calls;
+            string output = SearchRuns(folder, $"search{searches++}", models, fasta, runs, parameters, commonParameters);
+            Assert.That(File.Exists(Path.Combine(output, DiaLibrarySearchTask.PredictedLibraryFileName)), Is.EqualTo(models.Calls > before), "a reused library is not copied");
+            return (output, models.Calls > before);
+        }
+
+        var first = Search();
+        Assert.That(first.Predicted);
+        string library = Path.Combine(first.Output, DiaLibrarySearchTask.PredictedLibraryFileName);
+        (string Output, bool Predicted) second = default;
+        Assert.That(WarningsOf(() => second = Search()), Has.Some.Contains($"that one is searched: {library}").And.None.StartsWith("No .msl library was given, so one is predicted"));
+        Assert.That(second.Predicted, Is.False);
+        Assert.That(File.ReadAllText(Path.Combine(second.Output, "AllDiaPrecursors.tsv")), Is.EqualTo(File.ReadAllText(Path.Combine(first.Output, "AllDiaPrecursors.tsv"))));
+        Assert.That(File.ReadAllText(Path.Combine(second.Output, "results.txt")), Does.Contain("predicted from the protein databases (150 proteins)").And.Contain($"reused from {library}"));
+
+        Assert.That(Search(new DiaLibrarySearchTaskParameters { LibraryNce = 31 }).Predicted, "another collision energy");
+        Assert.That(Search(new DiaLibrarySearchTaskParameters { LibraryPrecursorCharges = [2] }).Predicted, "other charges");
+        Assert.That(Search(new DiaLibrarySearchTaskParameters { LibraryDecoys = DiaLibraryDecoys.Reversed }).Predicted, "other decoys");
+        Assert.That(Search(commonParameters: new CommonParameters(digestionParams: new DigestionParams(maxMissedCleavages: 1))).Predicted, "another digestion");
+        Assert.That(Search(commonParameters: new CommonParameters(dissociationType: DissociationType.CID)).Predicted, "another fragmentation");
+        Assert.That(Search(new DiaLibrarySearchTaskParameters { ClassifierSeed = 5 }).Predicted, Is.False, "a setting of the search is none of the library's");
+
+        File.SetLastWriteTimeUtc(library, File.GetLastWriteTimeUtc(library).AddSeconds(5));
+        var again = Search();
+        Assert.That(again.Predicted, "the library was written to since");
+        File.Delete(Path.Combine(again.Output, DiaLibrarySearchTask.PredictedLibraryFileName));
+        Assert.That(Search().Predicted, "the library is gone");
+        Assert.That(Search().Predicted, Is.False);
+        foreach (string note in Directory.GetFiles(folder, DiaLibrarySearchTask.PredictedLibraryNoteFileName, SearchOption.AllDirectories))
+            File.WriteAllText(note, File.ReadAllText(note).Replace(typeof(DiaLibrarySearchTask).Module.ModuleVersionId.ToString(), Guid.NewGuid().ToString()));
+        Assert.That(Search().Predicted, "another build of MetaMorpheus made it");
+        models.Intensity.Name = "AnotherModel";
+        Assert.That(Search().Predicted, "another model");
+        File.AppendAllLines(fasta, [">sp|P99999|P99999_HUMAN Protein P99999 OS=Homo sapiens OX=9606 GN=GP99999 PE=1 SV=1", "ADEFGHILNPQK"]);
+        Assert.That(Search().Predicted, "another protein");
+    }
+
+    /// <summary>A database in a folder that takes no note is searched all the same, and the user is told its library will not be reused.</summary>
+    [Test]
+    public void WhereNoNoteCanBeLeftThePredictedLibraryIsSearchedAndNotReused()
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(_directory, "noNote")).FullName;
+        var proteins = Proteins(150);
+        string fasta = WriteProteins(folder, proteins);
+        File.WriteAllText(Path.Combine(folder, MetaMorpheusTask.IndexFolderName), "a file where the folder would go");
+        string[] runs = [WriteRun(folder, "run", SyntheticDiaRun.Plant(PredictFrom(proteins, new CannedProsit(), out _), e => !e.IsDecoy && SyntheticDiaRun.Bucket(e, 4) != 0, withMs1: true))];
+        string output = "";
+        Assert.That(WarningsOf(() => output = SearchRuns(folder, "search", new CannedProsit(), fasta, runs)), Has.Some.StartsWith("Later searches will not reuse "));
+        Assert.That(File.Exists(Path.Combine(output, "AllDiaPrecursors.tsv")));
     }
 
     /// <summary>
@@ -1627,7 +1697,8 @@ public class DiaLibrarySearchTaskTests
 
         string both = "";
         var warnings = WarningsOf(() => both = SearchRuns(folder, "both", new CannedProsit(), fasta, [trypsinRun, elastaseRun]));
-        string alone = SearchRuns(folder, "alone", new CannedProsit(), fasta, [trypsinRun]);
+        // Its database is in a folder of its own, or this search would reuse the first one's library
+        string alone = SearchRuns(folder, "alone", new CannedProsit(), WriteProteins(Directory.CreateDirectory(Path.Combine(folder, "own")).FullName, proteins), [trypsinRun]);
 
         Assert.That(Directory.GetFiles(both, "*.msl").Select(Path.GetFileName), Is.EquivalentTo(new[] { "DiaPredictedLibrary_trypsin.msl", "DiaPredictedLibrary_elastase_P.msl" }));
         Assert.That(Precursors(EntriesOf(both, "DiaPredictedLibrary_trypsin.msl")), Is.EquivalentTo(Precursors(tryptic)));
